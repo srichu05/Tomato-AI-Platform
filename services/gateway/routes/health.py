@@ -10,9 +10,20 @@ from packages.shared.config import get_settings
 from packages.shared.db import check_db_health
 from packages.shared.models import HealthResponse
 from packages.shared.redis_client import check_redis_health
+from services.gateway.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@router.get("/api/circuit-breakers")
+async def circuit_breakers_status() -> JSONResponse:
+    """Read-only Valkey circuit breaker state snapshot for active providers."""
+    settings = get_settings()
+    cb = CircuitBreaker(settings)
+    providers = settings.active_providers()
+    status = await cb.get_status(providers)
+    return JSONResponse(status_code=200, content={"providers": status})
 
 
 @router.get("/health", response_model=HealthResponse)

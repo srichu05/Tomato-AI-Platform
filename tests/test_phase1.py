@@ -18,12 +18,12 @@ from services.gateway.providers.groq import GroqProvider
 from services.gateway.routes import chat, eval_hooks, health
 
 
-def _make_fake_auth() -> AuthenticatedKey:
+def _make_fake_auth(routing_policy: str = "cheapest") -> AuthenticatedKey:
     return AuthenticatedKey(
         api_key_id="00000000-0000-0000-0000-000000000001",
         team_id="00000000-0000-0000-0000-000000000002",
         team_name="test-team",
-        routing_policy="cheapest",
+        routing_policy=routing_policy,
         rpm_limit=60,
         budget_inr=Decimal("100.0"),
         token_budget=1_000_000,
@@ -171,7 +171,8 @@ async def test_chat_requires_bearer_auth(monkeypatch: pytest.MonkeyPatch):
 @respx.mock
 async def test_chat_non_stream_auto_and_tools_passthrough(monkeypatch: pytest.MonkeyPatch):
     app = _build_test_app(monkeypatch)
-    app.dependency_overrides[get_authenticated_key] = _make_fake_auth
+    # Phase 2 maps "fastest" -> groq first ("cheapest" -> gemini first)
+    app.dependency_overrides[get_authenticated_key] = lambda: _make_fake_auth("fastest")
 
     captured: Dict[str, Any] = {}
 
