@@ -25,12 +25,12 @@ dist/
 .coverage
 htmlcov/
 
-# Node / Frontend
+# Node / Frontend (apps/admin-ui)
 node_modules/
-frontend/dist/
-frontend/.next/
-frontend/out/
-frontend/.vite/
+apps/admin-ui/dist/
+apps/admin-ui/.next/
+apps/admin-ui/out/
+apps/admin-ui/.vite/
 npm-debug.log*
 pnpm-debug.log*
 yarn-error.log*
