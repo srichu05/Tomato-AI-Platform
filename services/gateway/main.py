@@ -95,6 +95,18 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Tomato-Provider",
+            "X-Tomato-Model",
+            "X-Tomato-Fallback",
+            "X-Tomato-Latency-Ms",
+            "X-Tomato-Cost-INR",
+            "X-Tomato-Cache",
+            "X-Tomato-Cache-Similarity",
+            "X-Tomato-PII-Redacted",
+            "X-Tomato-Schema-Repaired",
+            "Retry-After",
+        ],
     )
 
     app.include_router(health.router)

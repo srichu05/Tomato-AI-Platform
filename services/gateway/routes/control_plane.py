@@ -262,6 +262,36 @@ async def update_team(team_id: str, body: UpdateTeamRequest) -> JSONResponse:
     )
 
 
+@router.get("/teams/{team_id}/keys")
+async def list_team_keys(team_id: str) -> JSONResponse:
+    """Read-only list of safe API key metadata for a team (never returns hashes or raw keys)."""
+    pool = get_db_pool()
+    async with pool.acquire() as conn:
+        exists = await conn.fetchval("SELECT 1 FROM teams WHERE id = $1::uuid", team_id)
+        if not exists:
+            raise HTTPException(status_code=404, detail={"error": {"message": "Team not found."}})
+        rows = await conn.fetch(
+            """
+            SELECT id::text, key_prefix, rpm_limit, is_active, created_at
+            FROM api_keys
+            WHERE team_id = $1::uuid
+            ORDER BY created_at DESC
+            """,
+            team_id,
+        )
+    keys = [
+        {
+            "id": r["id"],
+            "key_prefix": r["key_prefix"],
+            "rpm_limit": int(r["rpm_limit"] or 60),
+            "is_active": bool(r["is_active"]),
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        }
+        for r in rows
+    ]
+    return JSONResponse(status_code=200, content={"team_id": team_id, "keys": keys})
+
+
 @router.post("/teams/{team_id}/keys", dependencies=[Depends(require_admin_key)])
 async def create_team_key(team_id: str, body: CreateKeyRequest) -> JSONResponse:
     """Generate an additional API key for a team with a custom RPM limit."""
