@@ -1,4 +1,4 @@
-"""OpenAI-compatible /v1/chat/completions endpoint (M1 + M2 + M3 + M5)."""
+"""OpenAI-compatible /v1/chat/completions endpoint (M1 + M2 + M3 + M4 + M5 + M7 + G3)."""
 
 import asyncio
 from decimal import Decimal
@@ -36,9 +36,29 @@ from services.gateway.routing import (
     parse_chaos_header,
     resolve_candidates,
 )
+from services.gateway.semantic_cache import (
+    build_cache_prompt_text,
+    compute_system_prompt_hash,
+    fetch_embedding,
+    lookup_cache,
+    schedule_cache_metric,
+    schedule_cache_store,
+    should_bypass_cache,
+)
+from services.gateway.shadow import resolve_shadow_target, schedule_shadow_call
+from services.gateway.tracing import TraceEvent, enqueue_trace_event
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _error_code_from_http(exc: HTTPException, default: str) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        err = detail.get("error")
+        if isinstance(err, dict) and err.get("code"):
+            return str(err["code"])
+    return default
 
 
 async def _execute_non_stream(
@@ -58,7 +78,6 @@ async def _execute_non_stream(
         if idx > 0:
             fallback_used = True
 
-        # Per-request chaos header: fail immediately without poisoning global circuit breaker
         if candidate.provider.lower() in chaos_providers:
             logger.info("Chaos injection forcing %s to fail for this request only.", candidate.provider)
             last_error = ProviderError(
@@ -236,16 +255,46 @@ async def chat_completions(
     settings = get_settings()
     providers: Dict[str, BaseProviderAdapter] = request.app.state.providers
     http_client: httpx.AsyncClient = request.app.state.http_client
+    start = time.perf_counter()
 
     # 1. Auth already resolved via Depends(get_authenticated_key)
 
     # 2. M3 — Per-key RPM & per-team INR/token budget checks
-    await check_rpm_limit(auth.api_key_id, auth.rpm_limit)
-    await check_budget_limits(auth.team_id, auth.budget_inr, auth.token_budget)
+    try:
+        await check_rpm_limit(auth.api_key_id, auth.rpm_limit)
+        await check_budget_limits(auth.team_id, auth.budget_inr, auth.token_budget)
+    except HTTPException as exc:
+        enqueue_trace_event(
+            TraceEvent(
+                team_id=auth.team_id,
+                api_key_id=auth.api_key_id,
+                route=auth.routing_policy,
+                model_requested=payload.model,
+                model_used="",
+                provider="",
+                latency_ms=int((time.perf_counter() - start) * 1000),
+                status_code=exc.status_code,
+                error_type=_error_code_from_http(exc, "limit_exceeded"),
+            )
+        )
+        raise
 
     # 3. M5 — Blocked topics check (before provider call)
     blocked = check_blocked_topics(payload.messages, auth.blocked_topics)
     if blocked is not None:
+        enqueue_trace_event(
+            TraceEvent(
+                team_id=auth.team_id,
+                api_key_id=auth.api_key_id,
+                route=auth.routing_policy,
+                model_requested=payload.model,
+                model_used="",
+                provider="",
+                latency_ms=int((time.perf_counter() - start) * 1000),
+                status_code=400,
+                error_type="blocked_topic",
+            )
+        )
         raise HTTPException(
             status_code=400,
             detail={
@@ -257,10 +306,67 @@ async def chat_completions(
             },
         )
 
-    # 4. M5 — PII redaction (English + Bonus Hindi PII) before providers & logs
+    # 4. M5 — PII redaction (English + Bonus Hindi PII) before providers, cache & logs
     sanitized_messages, pii_redacted, pii_types = redact_messages(payload.messages)
     if pii_redacted:
         logger.info("PII redacted before upstream call (categories=%s, team=%s)", pii_types, auth.team_id)
+
+    chaos_providers = parse_chaos_header(request.headers.get("X-Tomato-Chaos"))
+
+    # 4.5. M4 — Semantic cache lookup (isolated by team_id + system_prompt_hash + TTL)
+    cache_status = "BYPASS"
+    sys_prompt_hash = "none"
+    prompt_text = ""
+    embedding: Optional[List[float]] = None
+
+    if not should_bypass_cache(
+        payload=payload,
+        chaos_providers=chaos_providers,
+        cache_header=request.headers.get("X-Tomato-Cache"),
+        settings=settings,
+    ):
+        sys_prompt_hash = compute_system_prompt_hash(sanitized_messages)
+        prompt_text = build_cache_prompt_text(sanitized_messages)
+        embedding = await fetch_embedding(http_client, prompt_text, settings)
+        if embedding is not None:
+            hit = await lookup_cache(
+                team_id=auth.team_id,
+                system_prompt_hash=sys_prompt_hash,
+                embedding=embedding,
+                threshold=settings.semantic_cache_threshold,
+            )
+            if hit is not None:
+                latency_ms = int((time.perf_counter() - start) * 1000)
+                schedule_cache_metric(auth.team_id, hit=True)
+                enqueue_trace_event(
+                    TraceEvent(
+                        team_id=auth.team_id,
+                        api_key_id=auth.api_key_id,
+                        route=auth.routing_policy,
+                        model_requested=payload.model,
+                        model_used=hit.model_used,
+                        provider=hit.provider_used,
+                        cost_inr=Decimal("0"),
+                        latency_ms=latency_ms,
+                        status_code=200,
+                        cache_hit=True,
+                        pii_redacted=pii_redacted,
+                    )
+                )
+                headers = {
+                    "X-Tomato-Provider": hit.provider_used,
+                    "X-Tomato-Model": hit.model_used,
+                    "X-Tomato-Fallback": "false",
+                    "X-Tomato-Latency-Ms": str(latency_ms),
+                    "X-Tomato-Cost-INR": "0.000000",
+                    "X-Tomato-Cache": "HIT",
+                    "X-Tomato-Cache-Similarity": f"{hit.similarity:.4f}",
+                }
+                if pii_redacted:
+                    headers["X-Tomato-PII-Redacted"] = "true"
+                return JSONResponse(status_code=200, content=hit.response_json, headers=headers)
+            cache_status = "MISS"
+            schedule_cache_metric(auth.team_id, hit=False)
 
     # 5. M2 — Candidate routing, chaos header isolation, circuit breaker, retries/failover
     candidates = resolve_candidates(
@@ -281,35 +387,77 @@ async def chat_completions(
             },
         )
 
-    chaos_providers = parse_chaos_header(request.headers.get("X-Tomato-Chaos"))
     cb = CircuitBreaker(settings)
-
     upstream_body: Dict[str, Any] = payload.model_dump(exclude_none=True)
     upstream_body["messages"] = sanitized_messages
 
-    start = time.perf_counter()
-
     if payload.stream:
-        stream_iter, winner, fallback_used = await _execute_open_stream(
-            candidates=candidates,
-            providers=providers,
-            http_client=http_client,
-            base_body=upstream_body,
-            settings=settings,
-            cb=cb,
-            chaos_providers=chaos_providers,
-        )
+        try:
+            stream_iter, winner, fallback_used = await _execute_open_stream(
+                candidates=candidates,
+                providers=providers,
+                http_client=http_client,
+                base_body=upstream_body,
+                settings=settings,
+                cb=cb,
+                chaos_providers=chaos_providers,
+            )
+        except HTTPException as exc:
+            enqueue_trace_event(
+                TraceEvent(
+                    team_id=auth.team_id,
+                    api_key_id=auth.api_key_id,
+                    route=auth.routing_policy,
+                    model_requested=payload.model,
+                    model_used="",
+                    provider="",
+                    latency_ms=int((time.perf_counter() - start) * 1000),
+                    status_code=exc.status_code,
+                    error_type=_error_code_from_http(exc, "upstream_error"),
+                    fallback_used=True,
+                    pii_redacted=pii_redacted,
+                )
+            )
+            raise
+
+        ttft_holder: Dict[str, Optional[int]] = {"ms": None}
+
+        async def _capture_ttft(src: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+            async for chunk in src:
+                if ttft_holder["ms"] is None:
+                    ttft_holder["ms"] = int((time.perf_counter() - start) * 1000)
+                yield chunk
 
         async def _on_stream_complete(p_tok: int, c_tok: int, t_tok: int) -> None:
-            await record_usage(
+            cost_inr = await record_usage(
                 team_id=auth.team_id,
                 model=winner.model,
                 prompt_tokens=p_tok,
                 completion_tokens=c_tok,
                 total_tokens=t_tok,
             )
+            total_ms = int((time.perf_counter() - start) * 1000)
+            enqueue_trace_event(
+                TraceEvent(
+                    team_id=auth.team_id,
+                    api_key_id=auth.api_key_id,
+                    route=auth.routing_policy,
+                    model_requested=payload.model,
+                    model_used=winner.model,
+                    provider=winner.provider,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    total_tokens=t_tok,
+                    cost_inr=cost_inr,
+                    latency_ms=total_ms,
+                    ttft_ms=ttft_holder["ms"],
+                    status_code=200,
+                    fallback_used=fallback_used,
+                    pii_redacted=pii_redacted,
+                )
+            )
 
-        tracked_stream = track_sse_usage_stream(stream_iter, _on_stream_complete)
+        tracked_stream = track_sse_usage_stream(_capture_ttft(stream_iter), _on_stream_complete)
         handshake_ms = int((time.perf_counter() - start) * 1000)
         headers = {
             "Cache-Control": "no-cache",
@@ -320,6 +468,7 @@ async def chat_completions(
             "X-Tomato-Fallback": "true" if fallback_used else "false",
             "X-Tomato-Latency-Ms": str(handshake_ms),
             "X-Tomato-Cost-INR": "stream",
+            "X-Tomato-Cache": "BYPASS",
         }
         if pii_redacted:
             headers["X-Tomato-PII-Redacted"] = "true"
@@ -330,15 +479,34 @@ async def chat_completions(
         )
 
     # Non-streaming execution
-    data, status_code, winner, fallback_used = await _execute_non_stream(
-        candidates=candidates,
-        providers=providers,
-        http_client=http_client,
-        base_body=upstream_body,
-        settings=settings,
-        cb=cb,
-        chaos_providers=chaos_providers,
-    )
+    try:
+        data, status_code, winner, fallback_used = await _execute_non_stream(
+            candidates=candidates,
+            providers=providers,
+            http_client=http_client,
+            base_body=upstream_body,
+            settings=settings,
+            cb=cb,
+            chaos_providers=chaos_providers,
+        )
+    except HTTPException as exc:
+        enqueue_trace_event(
+            TraceEvent(
+                team_id=auth.team_id,
+                api_key_id=auth.api_key_id,
+                route=auth.routing_policy,
+                model_requested=payload.model,
+                model_used="",
+                provider="",
+                latency_ms=int((time.perf_counter() - start) * 1000),
+                status_code=exc.status_code,
+                error_type=_error_code_from_http(exc, "upstream_error"),
+                fallback_used=True,
+                pii_redacted=pii_redacted,
+            )
+        )
+        raise
+
     prompt_tokens, completion_tokens, total_tokens = extract_usage(data)
     total_cost_inr = calculate_cost_inr(winner.model, prompt_tokens, completion_tokens)
     schema_repaired = False
@@ -376,13 +544,31 @@ async def chat_completions(
             repaired_json, repair_err = validate_json_output(repaired_content, schema)
 
             if repair_err is not None:
-                # Record spend for both failed attempts before returning 422
                 await record_usage(
                     team_id=auth.team_id,
                     model=winner.model,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
+                )
+                enqueue_trace_event(
+                    TraceEvent(
+                        team_id=auth.team_id,
+                        api_key_id=auth.api_key_id,
+                        route=auth.routing_policy,
+                        model_requested=payload.model,
+                        model_used=repair_winner.model,
+                        provider=repair_winner.provider,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        cost_inr=total_cost_inr,
+                        latency_ms=int((time.perf_counter() - start) * 1000),
+                        status_code=422,
+                        error_type="schema_validation_failed",
+                        fallback_used=fallback_used,
+                        pii_redacted=pii_redacted,
+                    )
                 )
                 raise HTTPException(
                     status_code=422,
@@ -407,7 +593,7 @@ async def chat_completions(
         elif normalized_json is not None:
             _set_assistant_content(data, normalized_json)
 
-    # 7. M3 — Record accumulated usage & INR cost in Valkey and attach headers
+    # 7. M3 Usage accounting + M4 async cache store + G3 async shadow + M7 async trace
     recorded_cost = await record_usage(
         team_id=auth.team_id,
         model=winner.model,
@@ -417,12 +603,66 @@ async def chat_completions(
     )
     final_cost = total_cost_inr if schema_repaired else recorded_cost
     latency_ms = int((time.perf_counter() - start) * 1000)
+
+    if cache_status == "MISS" and embedding is not None and status_code == 200:
+        schedule_cache_store(
+            team_id=auth.team_id,
+            system_prompt_hash=sys_prompt_hash,
+            prompt_text=prompt_text,
+            embedding=embedding,
+            response_json=data,
+            model_used=winner.model,
+            provider_used=winner.provider,
+            ttl_seconds=settings.semantic_cache_ttl_seconds,
+        )
+
+    shadow_target = resolve_shadow_target(
+        request.headers.get("X-Tomato-Shadow-Model"),
+        providers=providers,
+        settings=settings,
+    )
+    if shadow_target is not None:
+        schedule_shadow_call(
+            target=shadow_target,
+            adapter=providers[shadow_target.provider],
+            http_client=http_client,
+            sanitized_messages=sanitized_messages,
+            base_body=upstream_body,
+            team_id=auth.team_id,
+            api_key_id=auth.api_key_id,
+            model_requested=payload.model,
+            pii_redacted=pii_redacted,
+            timeout=settings.request_timeout_seconds,
+        )
+
+    enqueue_trace_event(
+        TraceEvent(
+            team_id=auth.team_id,
+            api_key_id=auth.api_key_id,
+            route=auth.routing_policy,
+            model_requested=payload.model,
+            model_used=winner.model,
+            provider=winner.provider,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            cost_inr=final_cost,
+            latency_ms=latency_ms,
+            status_code=status_code,
+            cache_hit=False,
+            fallback_used=fallback_used,
+            pii_redacted=pii_redacted,
+            is_shadow=False,
+        )
+    )
+
     headers = {
         "X-Tomato-Provider": winner.provider,
         "X-Tomato-Model": winner.model,
         "X-Tomato-Fallback": "true" if fallback_used else "false",
         "X-Tomato-Latency-Ms": str(latency_ms),
         "X-Tomato-Cost-INR": f"{Decimal(str(final_cost)):.6f}",
+        "X-Tomato-Cache": cache_status,
     }
     if pii_redacted:
         headers["X-Tomato-PII-Redacted"] = "true"

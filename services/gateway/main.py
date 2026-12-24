@@ -16,7 +16,7 @@ from packages.shared.redis_client import close_redis, init_redis
 from services.gateway.providers.base import BaseProviderAdapter
 from services.gateway.providers.gemini import GeminiProvider
 from services.gateway.providers.groq import GroqProvider
-from services.gateway.routes import chat, eval_hooks, health
+from services.gateway.routes import chat, eval_hooks, health, observability
 from services.worker.main import run_worker
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ def create_app() -> FastAPI:
 
         if settings.run_in_process_worker:
             logger.info("RUN_IN_PROCESS_WORKER=true: starting Valkey trace worker in-process.")
-            worker_task = asyncio.create_task(run_worker())
+            worker_task = asyncio.create_task(run_worker(manage_pools=False))
 
         try:
             yield
@@ -91,6 +91,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(chat.router)
+    app.include_router(observability.router)
     if settings.enable_eval_hooks:
         app.include_router(eval_hooks.router)
         logger.info("Automated eval hooks enabled at /api/eval/*")

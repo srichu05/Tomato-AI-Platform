@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     semantic_cache_enabled: bool = True
     semantic_cache_threshold: float = 0.94
     semantic_cache_ttl_seconds: int = 3600
+    semantic_cache_embed_timeout_seconds: float = Field(default=4.0, gt=0)
+
+    # --- Shadow Traffic (G3) ---
+    shadow_enabled: bool = False
+    shadow_provider: str = ""
+    shadow_model: str = ""
+    shadow_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
 
     # --- Pricing FX ---
     usd_to_inr_rate: float = 84.0
