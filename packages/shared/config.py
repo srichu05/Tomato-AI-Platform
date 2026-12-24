@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     shadow_model: str = ""
     shadow_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
 
+    # --- Reference Agent (M8) ---
+    gateway_public_url: str = ""
+    refund_agent_api_key: str = ""
+
     # --- Pricing FX ---
     usd_to_inr_rate: float = 84.0
 

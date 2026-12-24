@@ -16,7 +16,15 @@ from packages.shared.redis_client import close_redis, init_redis
 from services.gateway.providers.base import BaseProviderAdapter
 from services.gateway.providers.gemini import GeminiProvider
 from services.gateway.providers.groq import GroqProvider
-from services.gateway.routes import chat, eval_hooks, health, observability
+from services.gateway.routes import (
+    agent,
+    chat,
+    control_plane,
+    eval_hooks,
+    health,
+    observability,
+    prompts,
+)
 from services.worker.main import run_worker
 
 logger = logging.getLogger(__name__)
@@ -92,6 +100,9 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(chat.router)
     app.include_router(observability.router)
+    app.include_router(control_plane.router)
+    app.include_router(prompts.router)
+    app.include_router(agent.router)
     if settings.enable_eval_hooks:
         app.include_router(eval_hooks.router)
         logger.info("Automated eval hooks enabled at /api/eval/*")
