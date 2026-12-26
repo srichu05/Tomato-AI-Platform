@@ -2,17 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  Activity,
-  Bot,
-  FlaskConical,
-  KeyRound,
-  Layers,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  X,
-} from "lucide-react";
-import {
   api,
   API_BASE_URL,
   CircuitBreakerEntry,
@@ -28,18 +17,43 @@ import ShadowPlaygroundTab from "./ShadowPlaygroundTab";
 
 type TabId = "overview" | "teams" | "prompts" | "agent" | "playground";
 
-const NAV_ITEMS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: "overview", label: "Overview & Traces", icon: Activity },
-  { id: "teams", label: "Teams & Policies", icon: Layers },
-  { id: "prompts", label: "Prompts & Evals", icon: FlaskConical },
-  { id: "agent", label: "Refund Agent", icon: Bot },
-  { id: "playground", label: "Shadow & Playground", icon: Sparkles },
+const NAV_ITEMS: { id: TabId; code: string; label: string }[] = [
+  { id: "overview", code: "01", label: "Overview" },
+  { id: "teams", code: "02", label: "Teams & Keys" },
+  { id: "prompts", code: "03", label: "Prompts & Evals" },
+  { id: "agent", code: "04", label: "Refund Agent" },
+  { id: "playground", code: "05", label: "Playground & Shadow" },
 ];
+
+function TomatoRouterMark() {
+  return (
+    <svg
+      viewBox="0 0 28 28"
+      width="24"
+      height="24"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <circle cx="14" cy="14" r="12" fill="none" stroke="#111111" strokeWidth="1.5" />
+      <line x1="2.5" y1="14" x2="10" y2="14" stroke="#111111" strokeWidth="1.5" />
+      <circle cx="12.8" cy="14" r="2.8" fill="#D9381E" />
+      <path
+        d="M15.4 12.6L22.5 8.8M15.4 15.4L22.5 19.2"
+        stroke="#111111"
+        strokeWidth="1.4"
+        strokeLinecap="square"
+      />
+      <circle cx="22.8" cy="8.6" r="1.4" fill="#111111" />
+      <circle cx="22.8" cy="19.4" r="1.4" fill="#111111" />
+    </svg>
+  );
+}
 
 export default function Shell() {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [breakers, setBreakers] = useState<Record<string, CircuitBreakerEntry>>({});
   const [adminKeyModal, setAdminKeyModal] = useState(false);
   const [adminKeyInput, setAdminKeyInput] = useState("");
@@ -52,6 +66,7 @@ export default function Shell() {
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    setRefreshing(true);
     try {
       const [h, cb] = await Promise.all([api.health(), api.circuitBreakers()]);
       setHealth(h);
@@ -60,6 +75,8 @@ export default function Shell() {
     } catch (err) {
       setHealth(null);
       setHealthError(err instanceof Error ? err.message : "Gateway unreachable");
+    } finally {
+      setRefreshing(false);
     }
   }, []);
 
@@ -69,181 +86,251 @@ export default function Shell() {
     return () => clearInterval(timer);
   }, [refreshStatus]);
 
-  const handleSaveAdminKey = () => {
+  useEffect(() => {
+    if (!adminKeyModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAdminKeyModal(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [adminKeyModal]);
+
+  const handleSaveAdminKey = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setAdminKey(adminKeyInput);
     setHasAdminKey(Boolean(adminKeyInput.trim()));
     setAdminKeyModal(false);
   };
 
-  const cbBadgeColor = (state: string) => {
-    if (state === "closed") return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
-    if (state === "half_open") return "border-amber-500/30 bg-amber-500/10 text-amber-300";
-    return "border-rose-500/30 bg-rose-500/10 text-rose-300";
-  };
+  const breakerEntries = Object.entries(breakers);
+  const statusColor = (val: string) =>
+    val === "ok" || val === "closed"
+      ? "text-[#047857]"
+      : val === "half_open"
+        ? "text-[#B45309]"
+        : "text-[#B91C1C]";
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#070b14] text-slate-100 lg:flex-row">
-      {/* Sidebar */}
-      <aside className="flex w-full flex-col border-b border-slate-800 bg-slate-950/90 lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
-        <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-600 font-bold text-white shadow-lg shadow-rose-900/40">
-            T
+    <div className="flex min-h-screen flex-col bg-[#F6F5F1] text-[#111111]">
+      {/* Sticky 2-Tier Editorial Top Header */}
+      <header className="sticky top-0 z-30 border-b border-[#E2DFD7] bg-[#F6F5F1]/90 backdrop-blur">
+        {/* Tier 1: Wordmark + Live Status Ledger + Admin Key */}
+        <div className="mx-auto flex h-14 max-w-[1380px] items-center justify-between gap-4 px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <TomatoRouterMark />
+            <div className="flex items-baseline gap-2.5 whitespace-nowrap">
+              <span className="font-display text-[15px] font-bold uppercase tracking-[0.04em] text-[#111111]">
+                TOMATO AI
+              </span>
+              <span className="hidden text-[#E2DFD7] sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#8A8880] sm:inline">
+                LLM Gateway Ledger
+              </span>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-white">Tomato AI Platform</div>
-            <div className="font-mono text-[11px] text-slate-400">LLM Gateway Console</div>
-          </div>
-        </div>
 
-        <nav className="flex gap-1 overflow-x-auto p-3 lg:flex-1 lg:flex-col lg:gap-1.5">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                onClick={() => setActiveTab(id)}
-                className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition ${
-                  active
-                    ? "bg-rose-600/15 text-rose-300 ring-1 ring-inset ring-rose-500/30"
-                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-100"
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="hidden border-t border-slate-800 px-5 py-3 text-[11px] text-slate-500 lg:block">
-          <div className="flex items-center gap-1.5 text-slate-400">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            <span>PII redaction active</span>
-          </div>
-          <div className="mt-1 truncate font-mono" title={API_BASE_URL}>
-            {API_BASE_URL}
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#070b14]/90 px-4 py-3 backdrop-blur sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Gateway Health */}
+          <div className="flex items-center gap-3">
+            {/* Live Status Ledger */}
             <div
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 font-mono text-xs ${
-                health?.status === "ok"
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  : "border-rose-500/30 bg-rose-500/10 text-rose-300"
-              }`}
-              title={healthError || "Neon PostgreSQL + Aiven Valkey status"}
+              className="hidden items-center gap-2 font-mono text-[11px] uppercase tracking-[0.05em] text-[#52524E] xl:flex"
+              title={healthError || "Live infrastructure & circuit breaker state"}
             >
               <span
-                className={`h-2 w-2 rounded-full ${
-                  health?.status === "ok" ? "bg-emerald-400" : "bg-rose-400"
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  health?.status === "ok"
+                    ? "bg-[#047857]"
+                    : healthError
+                      ? "bg-[#D9381E]"
+                      : "bg-[#8A8880]"
                 }`}
+                aria-hidden="true"
               />
               {health ? (
-                <span>
-                  GW OK · PG:{health.postgres} · Valkey:{health.redis}
+                <span className="whitespace-nowrap">
+                  GW:<span className={`font-semibold ${statusColor(health.status)}`}>{health.status}</span>
+                  <span className="mx-2 text-[#8A8880]">·</span>
+                  PG:<span className={`font-semibold ${statusColor(health.postgres)}`}>{health.postgres}</span>
+                  <span className="mx-2 text-[#8A8880]">·</span>
+                  VALKEY:<span className={`font-semibold ${statusColor(health.redis)}`}>{health.redis}</span>
+                  {breakerEntries.map(([provider, entry]) => (
+                    <span key={provider}>
+                      <span className="mx-2 text-[#8A8880]">·</span>
+                      {provider.toUpperCase()}:
+                      <span className={`font-semibold ${statusColor(entry.state)}`}>
+                        {entry.state.replace("_", "-")}
+                      </span>
+                      {entry.failures > 0 && (
+                        <span className="ml-0.5 text-[#B45309]">({entry.failures})</span>
+                      )}
+                    </span>
+                  ))}
                 </span>
               ) : (
-                <span>{healthError ? "GW Offline" : "Checking…"}</span>
+                <span className={healthError ? "font-semibold text-[#B91C1C]" : "text-[#8A8880]"}>
+                  {healthError ? "GW:OFFLINE" : "GW:CHECKING"}
+                </span>
               )}
             </div>
 
-            {/* Circuit Breaker Pills */}
-            {Object.entries(breakers).map(([provider, entry]) => (
-              <span
-                key={provider}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs ${cbBadgeColor(entry.state)}`}
-                title={`Failures: ${entry.failures}`}
-              >
-                <span className="uppercase">{provider}</span>
-                <span className="opacity-75">·</span>
-                <span>{entry.state}</span>
-                {entry.failures > 0 && <span className="opacity-80">({entry.failures})</span>}
-              </span>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={refreshStatus}
-              className="console-btn-secondary px-2.5 py-1.5 text-xs"
-              title="Refresh health & circuit breakers"
+              disabled={refreshing}
+              className="ledger-btn-subtle px-2 py-1.5"
+              title="Refresh gateway health"
+              aria-label="Refresh status"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              {refreshing ? "..." : "SYNC"}
             </button>
+
             <button
+              type="button"
               onClick={() => setAdminKeyModal(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              className={
                 hasAdminKey
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                  : "border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
-              }`}
+                  ? "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#047857] bg-[#ECFDF5] px-3 py-1.5 font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[#047857] transition-colors hover:bg-[#D1FAE5]"
+                  : "ledger-btn-secondary py-1.5"
+              }
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>{hasAdminKey ? "Admin Key Set" : "Admin Key"}</span>
+              <span>{hasAdminKey ? "Admin Key: Set" : "Admin Key"}</span>
             </button>
           </div>
-        </header>
+        </div>
 
-        {/* Active View */}
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
-          {activeTab === "overview" && <OverviewTab />}
-          {activeTab === "teams" && (
-            <TeamsTab hasAdminKey={hasAdminKey} onOpenAdminKey={() => setAdminKeyModal(true)} />
-          )}
-          {activeTab === "prompts" && <PromptsTab />}
-          {activeTab === "agent" && <AgentTab />}
-          {activeTab === "playground" && <ShadowPlaygroundTab />}
-        </main>
-      </div>
+        {/* Tier 2: Text-Only Numbered Horizontal Nav Strip */}
+        <div className="border-t border-[#E2DFD7]">
+          <nav
+            aria-label="Primary navigation"
+            className="mx-auto flex max-w-[1380px] gap-6 overflow-x-auto px-6"
+          >
+            {NAV_ITEMS.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative shrink-0 whitespace-nowrap py-3 font-mono text-[11px] uppercase tracking-[0.1em] transition-colors ${
+                    active
+                      ? "font-semibold text-[#111111]"
+                      : "font-medium text-[#8A8880] hover:text-[#111111]"
+                  }`}
+                >
+                  <span className={active ? "text-[#D9381E]" : "text-[#8A8880]"}>{item.code}</span>{" "}
+                  <span>{item.label}</span>
+                  {active && (
+                    <span
+                      className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#D9381E]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <main className="mx-auto w-full max-w-[1380px] flex-1 px-6 py-8">
+        {activeTab === "overview" && (
+          <OverviewTab health={health} healthError={healthError} breakers={breakers} />
+        )}
+        {activeTab === "teams" && (
+          <TeamsTab hasAdminKey={hasAdminKey} onOpenAdminKey={() => setAdminKeyModal(true)} />
+        )}
+        {activeTab === "prompts" && <PromptsTab />}
+        {activeTab === "agent" && <AgentTab />}
+        {activeTab === "playground" && <ShadowPlaygroundTab />}
+      </main>
+
+      {/* Minimal Editorial Footer */}
+      <footer className="border-t border-[#E2DFD7] bg-[#F6F5F1]">
+        <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-2 px-6 py-4 font-mono text-[10px] uppercase tracking-[0.1em] text-[#8A8880]">
+          <span className="inline-flex items-center gap-2">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#047857]" aria-hidden="true" />
+            PII Redaction Active (Phone / Email / Aadhaar / PAN / Hindi)
+          </span>
+          <span className="tabular-nums" title={API_BASE_URL}>
+            API {API_BASE_URL}
+          </span>
+        </div>
+      </footer>
 
       {/* Admin Key Modal (sessionStorage only) */}
       {adminKeyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="console-card w-full max-w-md p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">Control Plane Admin Key</h3>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-key-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdminKeyModal(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveAdminKey}
+            className="w-full max-w-md border-2 border-[#111111] bg-white p-6"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#E2DFD7] pb-4">
+              <div>
+                <div className="ledger-eyebrow">Control Plane Auth</div>
+                <h2
+                  id="admin-key-title"
+                  className="mt-1 font-display text-[20px] font-semibold tracking-[-0.02em] text-[#111111]"
+                >
+                  Admin Key
+                </h2>
+              </div>
               <button
+                type="button"
                 onClick={() => setAdminKeyModal(false)}
-                className="text-slate-400 hover:text-white"
+                className="font-mono text-[14px] text-[#8A8880] hover:text-[#111111]"
+                aria-label="Close modal"
               >
-                <X className="h-4 w-4" />
+                ×
               </button>
             </div>
-            <p className="mt-2 text-xs text-slate-400">
-              Required only for mutating team/key endpoints (<code className="font-mono text-slate-300">POST/PATCH/DELETE</code>).
-              Stored in <code className="font-mono text-slate-300">sessionStorage</code> for this browser tab only — never hardcoded.
+            <p className="mt-4 text-[13px] leading-relaxed text-[#52524E]">
+              Required only for mutating team and key endpoints (
+              <code className="font-mono text-[12px] text-[#111111]">POST / PATCH / DELETE</code>).
+              Stored strictly in{" "}
+              <code className="font-mono text-[12px] text-[#111111]">sessionStorage</code> for this
+              browser tab.
             </p>
+            <label htmlFor="admin-key-input" className="ledger-eyebrow mt-5 block">
+              ADMIN_API_KEY
+            </label>
             <input
+              id="admin-key-input"
               type="password"
               value={adminKeyInput}
               onChange={(e) => setAdminKeyInput(e.target.value)}
-              placeholder="Paste ADMIN_API_KEY"
-              className="console-input mt-4 w-full font-mono"
+              placeholder="Paste admin key"
+              autoFocus
+              className="ledger-input mt-1.5 w-full font-mono"
             />
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-6 flex items-center justify-end gap-2">
               <button
+                type="button"
                 onClick={() => {
                   setAdminKeyInput("");
                   setAdminKey("");
                   setHasAdminKey(false);
                   setAdminKeyModal(false);
                 }}
-                className="console-btn-secondary"
+                className="ledger-btn-subtle"
               >
-                Clear
+                Clear Key
               </button>
-              <button onClick={handleSaveAdminKey} className="console-btn-primary">
+              <button type="submit" className="ledger-btn-primary">
                 Save Key
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

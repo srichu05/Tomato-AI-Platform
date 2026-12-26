@@ -1,8 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Check, Copy, Edit3, KeyRound, Plus, Trash2, X } from "lucide-react";
 import { api, ApiKeyMeta, TeamRecord } from "@/lib/api";
+import { LedgerNotice, SectionHeader, SegmentedControl } from "./ui";
+
+const POLICY_OPTIONS = [
+  { value: "cheapest", label: "cheapest" },
+  { value: "fastest", label: "fastest" },
+  { value: "best_quality", label: "best_quality" },
+];
 
 interface TeamsTabProps {
   hasAdminKey: boolean;
@@ -52,9 +58,22 @@ export default function TeamsTab({ hasAdminKey, onOpenAdminKey }: TeamsTabProps)
     loadTeams();
   }, [loadTeams]);
 
+  useEffect(() => {
+    if (!createOpen && !editTeam && !keysTeam) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setCreateOpen(false);
+        setEditTeam(null);
+        setKeysTeam(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [createOpen, editTeam, keysTeam]);
+
   const ensureAdminHint = () => {
     if (!hasAdminKey) {
-      setError("Enter your Admin Key in the top-right bar before making control-plane changes.");
+      setError("Enter your Admin Key in the header bar before saving control-plane changes.");
       onOpenAdminKey();
       return false;
     }
@@ -160,58 +179,65 @@ export default function TeamsTab({ hasAdminKey, onOpenAdminKey }: TeamsTabProps)
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Teams & Routing Policies</h1>
-          <p className="text-sm text-slate-400">
-            Policy, budget, blocked-topic edits and key revocations purge Valkey cache immediately.
-          </p>
-        </div>
-        <button
-          onClick={() => {
-            if (!hasAdminKey) onOpenAdminKey();
-            setCreateOpen(true);
-          }}
-          className="console-btn-primary"
-        >
-          <Plus className="h-4 w-4" />
-          Create Team
-        </button>
-      </div>
+    <div className="space-y-8">
+      <SectionHeader
+        eyebrow="02 / Control Plane"
+        title="Teams & Keys"
+        description="Configure routing policies, ₹ spend budgets, token caps, blocked topics, and SHA-256 hashed API keys. Mutations purge Valkey cache immediately."
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              if (!hasAdminKey) onOpenAdminKey();
+              setCreateOpen(true);
+            }}
+            className="ledger-btn-primary"
+          >
+            + Create Team
+          </button>
+        }
+      />
 
       {!hasAdminKey && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-          <span>Read-only mode. Set your Control Plane Admin Key to create/edit teams or mint/revoke keys.</span>
-          <button onClick={onOpenAdminKey} className="font-semibold underline hover:text-white">
-            Set Admin Key
-          </button>
-        </div>
+        <LedgerNotice
+          variant="warn"
+          action={
+            <button
+              type="button"
+              onClick={onOpenAdminKey}
+              className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] underline underline-offset-4 hover:text-[#111111]"
+            >
+              Set Admin Key
+            </button>
+          }
+        >
+          Read-only mode. Enter your control-plane Admin Key to create teams, edit policies, or
+          mint and revoke API keys.
+        </LedgerNotice>
       )}
 
-      {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <LedgerNotice variant="err">{error}</LedgerNotice>}
 
-      {/* One-time API key banner */}
       {revealedKey && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-emerald-300">
-                New API Key (Shown Once — Copy Now)
+        <div className="border-2 border-[#047857] bg-[#ECFDF5] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#047857]">
+                New API Key — Shown Once Only
               </div>
-              <div className="mt-1 break-all font-mono text-sm text-white">{revealedKey}</div>
+              <div className="mt-1.5 break-all font-mono text-[14px] font-semibold text-[#111111]">
+                {revealedKey}
+              </div>
             </div>
-            <div className="flex gap-2">
-              <button onClick={copyKey} className="console-btn-secondary py-1.5 text-xs">
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? "Copied" : "Copy"}
+            <div className="flex shrink-0 gap-2">
+              <button type="button" onClick={copyKey} className="ledger-btn-secondary py-1.5">
+                {copied ? "Copied" : "Copy Key"}
               </button>
-              <button onClick={() => setRevealedKey(null)} className="console-btn-secondary py-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setRevealedKey(null)}
+                className="ledger-btn-subtle py-1.5"
+              >
                 Dismiss
               </button>
             </div>
@@ -219,132 +245,225 @@ export default function TeamsTab({ hasAdminKey, onOpenAdminKey }: TeamsTabProps)
         </div>
       )}
 
-      <div className="console-card overflow-hidden">
+      <section className="ledger-panel border-t-2 border-t-[#111111]">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/60 text-slate-400">
-              <tr>
-                <th className="px-4 py-3 font-medium">Team</th>
+          <table className="w-full text-left">
+            <thead className="border-b border-[#111111] bg-[#F6F5F1]">
+              <tr className="ledger-eyebrow">
+                <th className="px-6 py-3 font-medium">Team</th>
                 <th className="px-4 py-3 font-medium">Policy</th>
-                <th className="px-4 py-3 font-medium">Spend / Budget (₹)</th>
-                <th className="px-4 py-3 font-medium">Token Budget</th>
+                <th className="min-w-[190px] px-4 py-3 font-medium">Spend / Budget ₹</th>
+                <th className="px-4 py-3 text-right font-medium">Token Budget</th>
                 <th className="px-4 py-3 font-medium">Blocked Topics</th>
-                <th className="px-4 py-3 font-medium">Keys</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
+                <th className="px-4 py-3 text-right font-medium">Keys</th>
+                <th className="px-6 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/80">
-              {teams.map((t) => (
-                <tr key={t.id} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-white">{t.name}</div>
-                    <div className="font-mono text-[10px] text-slate-500">{t.id.slice(0, 12)}…</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] text-sky-300">
-                      {t.routing_policy}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-slate-200">
-                    ₹{t.spend_inr.toFixed(4)} / ₹{t.budget_inr.toFixed(2)}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-slate-300">
-                    {t.token_budget.toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {t.blocked_topics.length === 0 ? (
-                        <span className="text-slate-500">None</span>
-                      ) : (
-                        t.blocked_topics.map((topic) => (
-                          <span
-                            key={topic}
-                            className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] text-rose-300"
-                          >
-                            {topic}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-slate-200">{t.active_keys}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        onClick={() => openEdit(t)}
-                        className="console-btn-secondary px-2.5 py-1.5 text-xs"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => openKeysDrawer(t)}
-                        className="console-btn-secondary px-2.5 py-1.5 text-xs"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        Keys
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+            <tbody className="divide-y divide-[#E2DFD7] text-[13px]">
+              {teams.map((t) => {
+                const pct =
+                  t.budget_inr > 0 ? Math.min(100, (t.spend_inr / t.budget_inr) * 100) : 0;
+                const barFill =
+                  pct > 85 ? "bg-[#D9381E]" : pct > 60 ? "bg-[#B45309]" : "bg-[#111111]";
+                return (
+                  <tr key={t.id} className="transition-colors hover:bg-[#F6F5F1]">
+                    <td className="px-6 py-4">
+                      <div className="font-semibold text-[#111111]">{t.name}</div>
+                      <div className="mt-0.5 font-mono text-[10px] text-[#8A8880]">
+                        {t.id.slice(0, 14)}…
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <span className="badge-neutral">{t.routing_policy}</span>
+                    </td>
+                    <td className="px-4 py-4">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums whitespace-nowrap">
+                        <span className="font-semibold text-[#111111]">
+                          ₹{t.spend_inr.toFixed(4)}
+                        </span>
+                        <span className="text-[#8A8880]">/ ₹{t.budget_inr.toFixed(2)}</span>
+                      </div>
+                      <div className="mt-1.5 h-[2px] w-full bg-[#E2DFD7]">
+                        <div
+                          className={`h-full ${barFill}`}
+                          style={{ width: `${Math.max(pct, t.spend_inr > 0 ? 2 : 0)}%` }}
+                        />
+                      </div>
+                    </td>
+                    <td className="mono-num px-4 py-4 text-right text-[12px] text-[#52524E]">
+                      {t.token_budget.toLocaleString()}
+                    </td>
+                    <td className="px-4 py-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        {t.blocked_topics.length === 0 ? (
+                          <span className="font-mono text-[11px] text-[#8A8880]">—</span>
+                        ) : (
+                          t.blocked_topics.map((topic) => (
+                            <span key={topic} className="badge-err">
+                              {topic}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </td>
+                    <td className="mono-num px-4 py-4 text-right text-[12px] font-semibold text-[#111111]">
+                      {t.active_keys}
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(t)}
+                          className="ledger-btn-subtle"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openKeysDrawer(t)}
+                          className="ledger-btn-secondary py-1.5"
+                        >
+                          Keys
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
               {!loading && teams.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
-                    No teams configured yet.
+                  <td
+                    colSpan={7}
+                    className="px-6 py-12 text-center font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8880]"
+                  >
+                    No teams configured yet
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {/* Create Team Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <form onSubmit={handleCreateTeam} className="console-card w-full max-w-md space-y-4 p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">Create Team</h3>
-              <button type="button" onClick={() => setCreateOpen(false)} className="text-slate-400 hover:text-white">
-                <X className="h-4 w-4" />
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCreateOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleCreateTeam}
+            className="w-full max-w-lg space-y-5 border-2 border-[#111111] bg-white p-6"
+          >
+            <div className="flex items-start justify-between border-b border-[#E2DFD7] pb-4">
+              <div>
+                <div className="ledger-eyebrow">New Allocation</div>
+                <h2 className="mt-1 font-display text-[20px] font-semibold tracking-[-0.02em] text-[#111111]">
+                  Create Team
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="font-mono text-[14px] text-[#8A8880] hover:text-[#111111]"
+                aria-label="Close modal"
+              >
+                ×
               </button>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-slate-400">Team Name</label>
-              <input required value={newTeamName} onChange={(e) => setNewTeamName(e.target.value)} className="console-input w-full" placeholder="e.g. Growth Experiments" />
+              <label htmlFor="create-team-name" className="ledger-eyebrow mb-1.5 block">
+                Team Name
+              </label>
+              <input
+                id="create-team-name"
+                required
+                value={newTeamName}
+                onChange={(e) => setNewTeamName(e.target.value)}
+                className="ledger-input w-full"
+                placeholder="Growth Experiments"
+                autoFocus
+              />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs text-slate-400">Routing Policy</label>
-                <select value={newPolicy} onChange={(e) => setNewPolicy(e.target.value)} className="console-input w-full">
-                  <option value="cheapest">cheapest</option>
-                  <option value="fastest">fastest</option>
-                  <option value="best_quality">best_quality</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-slate-400">Initial Key RPM</label>
-                <input type="number" min={1} value={newRpm} onChange={(e) => setNewRpm(e.target.value)} className="console-input w-full font-mono" />
-              </div>
+            <div>
+              <span className="ledger-eyebrow mb-1.5 block">Routing Policy</span>
+              <SegmentedControl
+                options={POLICY_OPTIONS}
+                value={newPolicy}
+                onChange={setNewPolicy}
+                ariaLabel="Routing policy"
+                fullWidth
+              />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Budget (₹ INR)</label>
-                <input type="number" min={0} step="0.01" value={newBudget} onChange={(e) => setNewBudget(e.target.value)} className="console-input w-full font-mono" />
+                <label htmlFor="create-team-rpm" className="ledger-eyebrow mb-1.5 block">
+                  Key RPM
+                </label>
+                <input
+                  id="create-team-rpm"
+                  type="number"
+                  min={1}
+                  value={newRpm}
+                  onChange={(e) => setNewRpm(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Token Budget</label>
-                <input type="number" min={0} value={newTokenBudget} onChange={(e) => setNewTokenBudget(e.target.value)} className="console-input w-full font-mono" />
+                <label htmlFor="create-team-budget" className="ledger-eyebrow mb-1.5 block">
+                  Budget ₹
+                </label>
+                <input
+                  id="create-team-budget"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={newBudget}
+                  onChange={(e) => setNewBudget(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="create-team-tokens" className="ledger-eyebrow mb-1.5 block">
+                  Token Cap
+                </label>
+                <input
+                  id="create-team-tokens"
+                  type="number"
+                  min={0}
+                  value={newTokenBudget}
+                  onChange={(e) => setNewTokenBudget(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-slate-400">Blocked Topics (comma-separated)</label>
-              <input value={newTopics} onChange={(e) => setNewTopics(e.target.value)} className="console-input w-full" placeholder="cryptocurrency, gambling" />
+              <label htmlFor="create-team-topics" className="ledger-eyebrow mb-1.5 block">
+                Blocked Topics (Comma-Separated)
+              </label>
+              <input
+                id="create-team-topics"
+                value={newTopics}
+                onChange={(e) => setNewTopics(e.target.value)}
+                className="ledger-input w-full"
+                placeholder="cryptocurrency, gambling"
+              />
             </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setCreateOpen(false)} className="console-btn-secondary">Cancel</button>
-              <button type="submit" className="console-btn-primary">Create & Issue Key</button>
+            <div className="flex justify-end gap-2 border-t border-[#E2DFD7] pt-4">
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="ledger-btn-subtle"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="ledger-btn-primary">
+                Create & Issue Key
+              </button>
             </div>
           </form>
         </div>
@@ -352,39 +471,95 @@ export default function TeamsTab({ hasAdminKey, onOpenAdminKey }: TeamsTabProps)
 
       {/* Edit Team Modal */}
       {editTeam && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <form onSubmit={handleUpdateTeam} className="console-card w-full max-w-md space-y-4 p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">Edit {editTeam.name}</h3>
-              <button type="button" onClick={() => setEditTeam(null)} className="text-slate-400 hover:text-white">
-                <X className="h-4 w-4" />
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditTeam(null);
+          }}
+        >
+          <form
+            onSubmit={handleUpdateTeam}
+            className="w-full max-w-lg space-y-5 border-2 border-[#111111] bg-white p-6"
+          >
+            <div className="flex items-start justify-between border-b border-[#E2DFD7] pb-4">
+              <div>
+                <div className="ledger-eyebrow">Edit Policy</div>
+                <h2 className="mt-1 font-display text-[20px] font-semibold tracking-[-0.02em] text-[#111111]">
+                  {editTeam.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTeam(null)}
+                className="font-mono text-[14px] text-[#8A8880] hover:text-[#111111]"
+                aria-label="Close modal"
+              >
+                ×
               </button>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-slate-400">Routing Policy</label>
-              <select value={editPolicy} onChange={(e) => setEditPolicy(e.target.value)} className="console-input w-full">
-                <option value="cheapest">cheapest</option>
-                <option value="fastest">fastest</option>
-                <option value="best_quality">best_quality</option>
-              </select>
+              <span className="ledger-eyebrow mb-1.5 block">Routing Policy</span>
+              <SegmentedControl
+                options={POLICY_OPTIONS}
+                value={editPolicy}
+                onChange={setEditPolicy}
+                ariaLabel="Routing policy"
+                fullWidth
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Budget (₹ INR)</label>
-                <input type="number" min={0} step="0.01" value={editBudget} onChange={(e) => setEditBudget(e.target.value)} className="console-input w-full font-mono" />
+                <label htmlFor="edit-team-budget" className="ledger-eyebrow mb-1.5 block">
+                  Budget (₹ INR)
+                </label>
+                <input
+                  id="edit-team-budget"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={editBudget}
+                  onChange={(e) => setEditBudget(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Token Budget</label>
-                <input type="number" min={0} value={editTokenBudget} onChange={(e) => setEditTokenBudget(e.target.value)} className="console-input w-full font-mono" />
+                <label htmlFor="edit-team-tokens" className="ledger-eyebrow mb-1.5 block">
+                  Token Budget
+                </label>
+                <input
+                  id="edit-team-tokens"
+                  type="number"
+                  min={0}
+                  value={editTokenBudget}
+                  onChange={(e) => setEditTokenBudget(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-slate-400">Blocked Topics (comma-separated)</label>
-              <input value={editTopics} onChange={(e) => setEditTopics(e.target.value)} className="console-input w-full" />
+              <label htmlFor="edit-team-topics" className="ledger-eyebrow mb-1.5 block">
+                Blocked Topics (Comma-Separated)
+              </label>
+              <input
+                id="edit-team-topics"
+                value={editTopics}
+                onChange={(e) => setEditTopics(e.target.value)}
+                className="ledger-input w-full"
+              />
             </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditTeam(null)} className="console-btn-secondary">Cancel</button>
-              <button type="submit" className="console-btn-primary">Save & Invalidate Cache</button>
+            <div className="flex justify-end gap-2 border-t border-[#E2DFD7] pt-4">
+              <button
+                type="button"
+                onClick={() => setEditTeam(null)}
+                className="ledger-btn-subtle"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="ledger-btn-primary">
+                Save & Purge Cache
+              </button>
             </div>
           </form>
         </div>
@@ -392,51 +567,81 @@ export default function TeamsTab({ hasAdminKey, onOpenAdminKey }: TeamsTabProps)
 
       {/* Manage Keys Modal */}
       {keysTeam && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="console-card w-full max-w-lg space-y-4 p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">API Keys — {keysTeam.name}</h3>
-              <button onClick={() => setKeysTeam(null)} className="text-slate-400 hover:text-white">
-                <X className="h-4 w-4" />
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111111]/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setKeysTeam(null);
+          }}
+        >
+          <div className="w-full max-w-lg space-y-5 border-2 border-[#111111] bg-white p-6">
+            <div className="flex items-start justify-between border-b border-[#E2DFD7] pb-4">
+              <div>
+                <div className="ledger-eyebrow">Key Ledger</div>
+                <h2 className="mt-1 font-display text-[20px] font-semibold tracking-[-0.02em] text-[#111111]">
+                  {keysTeam.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKeysTeam(null)}
+                className="font-mono text-[14px] text-[#8A8880] hover:text-[#111111]"
+                aria-label="Close modal"
+              >
+                ×
               </button>
             </div>
+
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <label className="mb-1 block text-xs text-slate-400">New Key RPM Limit</label>
-                <input type="number" min={1} value={mintRpm} onChange={(e) => setMintRpm(e.target.value)} className="console-input w-full font-mono" />
+                <label htmlFor="mint-rpm" className="ledger-eyebrow mb-1.5 block">
+                  New Key RPM Limit
+                </label>
+                <input
+                  id="mint-rpm"
+                  type="number"
+                  min={1}
+                  value={mintRpm}
+                  onChange={(e) => setMintRpm(e.target.value)}
+                  className="ledger-input w-full font-mono tabular-nums"
+                />
               </div>
-              <button onClick={handleMintKey} className="console-btn-primary">
-                <Plus className="h-4 w-4" />
-                Mint Key
+              <button type="button" onClick={handleMintKey} className="ledger-btn-primary py-2.5">
+                + Mint Key
               </button>
             </div>
-            <div className="max-h-64 divide-y divide-slate-800 overflow-y-auto rounded-lg border border-slate-800">
+
+            <div className="max-h-64 divide-y divide-[#E2DFD7] overflow-y-auto border border-[#E2DFD7]">
               {teamKeys.map((k) => (
-                <div key={k.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                  <div>
-                    <span className="font-mono text-slate-200">{k.key_prefix}…</span>
-                    <span className="ml-2 font-mono text-slate-500">{k.rpm_limit} RPM</span>
-                    <span
-                      className={`ml-2 rounded px-1.5 py-0.5 text-[10px] ${
-                        k.is_active ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-800 text-slate-500"
-                      }`}
-                    >
-                      {k.is_active ? "active" : "revoked"}
+                <div
+                  key={k.id}
+                  className="flex items-center justify-between gap-3 bg-white px-4 py-3 font-mono text-[12px]"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-3">
+                    <span className="font-semibold text-[#111111]">{k.key_prefix}…</span>
+                    <span className="tabular-nums text-[11px] text-[#8A8880]">
+                      {k.rpm_limit} RPM
+                    </span>
+                    <span className={k.is_active ? "badge-ok" : "badge-neutral"}>
+                      {k.is_active ? "ACTIVE" : "REVOKED"}
                     </span>
                   </div>
                   {k.is_active && (
                     <button
+                      type="button"
                       onClick={() => handleRevokeKey(k.id)}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-rose-300 hover:bg-rose-500/15"
+                      className="ledger-btn-accent px-2.5 py-1 text-[10px]"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
                       Revoke
                     </button>
                   )}
                 </div>
               ))}
               {teamKeys.length === 0 && (
-                <div className="px-3 py-6 text-center text-xs text-slate-500">No keys found.</div>
+                <div className="px-4 py-8 text-center font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8880]">
+                  No keys found
+                </div>
               )}
             </div>
           </div>

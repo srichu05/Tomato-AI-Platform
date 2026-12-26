@@ -1,20 +1,38 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, RefreshCw, Send, Wrench } from "lucide-react";
 import { AgentResponse, api, MockOrder } from "@/lib/api";
+import { LedgerNotice, SectionHeader } from "./ui";
 
 const QUICK_PROMPTS = [
   { label: "Refund ORD-1001", orderId: "ORD-1001", text: "Please refund order ORD-1001." },
-  { label: "Damaged ORD-1002", orderId: "ORD-1002", text: "My order ORD-1002 arrived damaged, refund please." },
-  { label: "Past Window ORD-1004", orderId: "ORD-1004", text: "Can I get a refund for ORD-1004?" },
-  { label: "PII Redaction Demo", orderId: "ORD-1001", text: "Check ORD-1001, my phone is 9876543210." },
+  {
+    label: "Damaged ORD-1002",
+    orderId: "ORD-1002",
+    text: "My order ORD-1002 arrived damaged, refund please.",
+  },
+  {
+    label: "Past Window ORD-1004",
+    orderId: "ORD-1004",
+    text: "Can I get a refund for ORD-1004?",
+  },
+  {
+    label: "PII Redaction Demo",
+    orderId: "ORD-1001",
+    text: "Check ORD-1001, my phone is 9876543210.",
+  },
 ];
 
 interface ChatEntry {
   id: number;
   userText: string;
   response: AgentResponse;
+}
+
+function orderBadgeClass(status: string): string {
+  if (status === "damaged" || status === "missing_item") return "badge-warn";
+  if (status === "cancelled") return "badge-err";
+  return "badge-neutral";
 }
 
 export default function AgentTab() {
@@ -24,14 +42,18 @@ export default function AgentTab() {
   const [history, setHistory] = useState<ChatEntry[]>([]);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [sending, setSending] = useState(false);
+  const [loadingOrders, setLoadingOrders] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadOrders = useCallback(async () => {
+    setLoadingOrders(true);
     try {
       const res = await api.orders();
       setOrders(res.orders || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load orders");
+    } finally {
+      setLoadingOrders(false);
     }
   }, []);
 
@@ -57,39 +79,37 @@ export default function AgentTab() {
     }
   };
 
-  const refundBadge = (status: string) =>
-    status === "refunded"
-      ? "bg-emerald-500/15 text-emerald-300"
-      : "bg-slate-800 text-slate-400";
-
-  const orderStatusBadge = (status: string) => {
-    if (status === "damaged" || status === "missing_item") return "bg-amber-500/15 text-amber-300";
-    if (status === "cancelled") return "bg-rose-500/15 text-rose-300";
-    return "bg-sky-500/15 text-sky-300";
-  };
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-white">Refund Agent Sandbox</h1>
-        <p className="text-sm text-slate-400">
-          Every LLM call goes strictly through <code className="font-mono text-slate-300">POST /v1/chat/completions</code> with PII redaction, routing & traces.
-        </p>
-      </div>
+    <div className="space-y-8">
+      <SectionHeader
+        eyebrow="04 / Reference Agent"
+        title="Refund Agent"
+        description={
+          <>
+            Every LLM turn executes strictly through{" "}
+            <code className="font-mono text-[12px] text-[#111111]">POST /v1/chat/completions</code>{" "}
+            with PII redaction, tool calls, and live Neon order mutations.
+          </>
+        }
+      />
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Left: Interactive Agent Chat */}
-        <div className="console-card flex flex-col p-5 xl:col-span-7">
+      {error && <LedgerNotice variant="err">{error}</LedgerNotice>}
+
+      <section className="ledger-panel grid grid-cols-1 divide-y divide-[#E2DFD7] border-t-2 border-t-[#111111] xl:grid-cols-12 xl:divide-x xl:divide-y-0">
+        {/* Left: Conversation Transcript */}
+        <div className="flex flex-col p-6 xl:col-span-7">
+          <div className="ledger-eyebrow mb-2.5">Quick Scenarios</div>
           <div className="flex flex-wrap gap-2">
             {QUICK_PROMPTS.map((qp) => (
               <button
                 key={qp.label}
+                type="button"
                 disabled={sending}
                 onClick={() => {
                   setOrderId(qp.orderId);
                   sendMessage(qp.text, qp.orderId);
                 }}
-                className="rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-xs text-slate-200 transition hover:border-rose-500/50 hover:text-white disabled:opacity-50"
+                className="ledger-btn-subtle py-1.5 text-[10px]"
               >
                 {qp.label}
               </button>
@@ -101,151 +121,205 @@ export default function AgentTab() {
               e.preventDefault();
               sendMessage(message, orderId);
             }}
-            className="mt-4 flex flex-wrap gap-2"
+            className="mt-5 flex flex-wrap gap-2 border-t border-[#E2DFD7] pt-5"
           >
             <input
               value={orderId}
               onChange={(e) => setOrderId(e.target.value)}
               placeholder="ORD-1001"
-              className="console-input w-28 font-mono text-xs"
+              aria-label="Order ID"
+              className="ledger-input w-28 font-mono text-[12px]"
             />
             <input
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="Ask Tomato refund agent…"
-              className="console-input flex-1"
+              placeholder="Send a refund request to the agent…"
+              aria-label="Message"
+              className="ledger-input min-w-[200px] flex-1"
             />
-            <button type="submit" disabled={sending || !message.trim()} className="console-btn-primary">
-              <Send className="h-4 w-4" />
+            <button
+              type="submit"
+              disabled={sending || !message.trim()}
+              className="ledger-btn-accent"
+            >
               {sending ? "Running…" : "Send"}
             </button>
           </form>
 
-          {error && (
-            <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-              {error}
-            </div>
-          )}
-
-          <div className="mt-5 max-h-[520px] space-y-4 overflow-y-auto pr-1">
+          <div className="mt-6 max-h-[540px] space-y-4 overflow-y-auto pr-1">
             {history.map((entry) => {
               const isOpen = Boolean(expanded[entry.id]);
               return (
-                <div key={entry.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
-                  <div className="text-xs font-medium text-slate-400">Customer</div>
-                  <div className="mt-1 text-sm text-slate-100">{entry.userText}</div>
-
-                  <div className="mt-3 flex items-center gap-2 text-xs font-medium text-emerald-300">
-                    <Bot className="h-3.5 w-3.5" />
-                    <span>Refund Agent ({entry.response.turns} turns)</span>
-                    {entry.response.order_updated && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                        ORDER REFUNDED
+                <article
+                  key={entry.id}
+                  className="border border-[#E2DFD7] bg-[#FAF9F6]"
+                >
+                  <div className="border-b border-[#E2DFD7] bg-white px-4 py-3">
+                    <div className="ledger-eyebrow">Customer</div>
+                    <div className="mt-1 text-[13px] text-[#111111]">{entry.userText}</div>
+                  </div>
+                  <div className="px-4 py-3.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="ledger-eyebrow text-[#111111]">
+                        Refund Agent · {entry.response.turns} turns
                       </span>
-                    )}
-                  </div>
-                  <div className="mt-1 whitespace-pre-wrap text-sm text-slate-200">
-                    {entry.response.reply}
-                  </div>
-
-                  <button
-                    onClick={() => setExpanded((p) => ({ ...p, [entry.id]: !isOpen }))}
-                    className="mt-3 inline-flex items-center gap-1.5 text-xs text-sky-300 hover:text-sky-200"
-                  >
-                    {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    <Wrench className="h-3.5 w-3.5" />
-                    <span>
-                      {entry.response.tool_calls.length} tool call(s) · {entry.response.gateway_traces.length} trace(s)
-                    </span>
-                  </button>
-
-                  {isOpen && (
-                    <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
-                      {entry.response.tool_calls.map((tc, idx) => (
-                        <div key={idx} className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5">
-                          <div className="font-mono text-xs font-semibold text-amber-300">
-                            {tc.tool}({JSON.stringify(tc.arguments)})
-                          </div>
-                          <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-slate-400">
-                            {JSON.stringify(tc.result, null, 2)}
-                          </pre>
-                        </div>
-                      ))}
-                      {entry.response.gateway_traces.length > 0 && (
-                        <div className="text-[11px] text-slate-400">
-                          <div className="mb-1 font-medium text-slate-300">Recent Agent Gateway Traces</div>
-                          <div className="space-y-1 font-mono">
-                            {entry.response.gateway_traces.slice(0, 4).map((tr) => (
-                              <div key={tr.id} className="flex flex-wrap gap-2 text-[10px]">
-                                <span className="text-emerald-300">{tr.status_code}</span>
-                                <span className="text-slate-200">{tr.provider}/{tr.model_used}</span>
-                                <span>{tr.total_tokens} tok</span>
-                                <span>₹{tr.cost_inr.toFixed(6)}</span>
-                                <span className="text-sky-300">{tr.latency_ms}ms</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                      {entry.response.order_updated && (
+                        <span className="badge-ok">ORDER REFUNDED</span>
                       )}
                     </div>
-                  )}
-                </div>
+                    <div className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-[#111111]">
+                      {entry.response.reply}
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => setExpanded((p) => ({ ...p, [entry.id]: !isOpen }))}
+                      className="mt-3 font-mono text-[11px] uppercase tracking-[0.06em] text-[#52524E] underline decoration-[#E2DFD7] underline-offset-4 hover:text-[#111111] hover:decoration-[#111111]"
+                    >
+                      {isOpen ? "▾ Hide" : "▸ Inspect"} {entry.response.tool_calls.length} Tool
+                      Call(s) · {entry.response.gateway_traces.length} Trace(s)
+                    </button>
+
+                    {isOpen && (
+                      <div className="mt-3 space-y-3 border-t border-[#E2DFD7] pt-3">
+                        {entry.response.tool_calls.map((tc, idx) => (
+                          <div key={idx} className="border border-[#E2DFD7] bg-white p-3">
+                            <div className="font-mono text-[11px] font-semibold text-[#B45309]">
+                              {tc.tool}({JSON.stringify(tc.arguments)})
+                            </div>
+                            <pre className="mt-2 overflow-x-auto font-mono text-[11px] leading-relaxed text-[#52524E]">
+                              {JSON.stringify(tc.result, null, 2)}
+                            </pre>
+                          </div>
+                        ))}
+                        {entry.response.gateway_traces.length > 0 && (
+                          <div>
+                            <div className="ledger-eyebrow mb-1.5">Gateway Traces</div>
+                            <div className="divide-y divide-[#E2DFD7] border border-[#E2DFD7] bg-white font-mono text-[11px]">
+                              {entry.response.gateway_traces.slice(0, 4).map((tr) => (
+                                <div
+                                  key={tr.id}
+                                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 tabular-nums"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <span className={tr.status_code < 400 ? "badge-ok" : "badge-err"}>
+                                      {tr.status_code}
+                                    </span>
+                                    <span className="font-semibold text-[#111111]">
+                                      {tr.provider}/{tr.model_used}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3 text-[10px] text-[#52524E]">
+                                    <span>{tr.total_tokens} TOK</span>
+                                    <span>₹{tr.cost_inr.toFixed(6)}</span>
+                                    <span className="font-semibold text-[#111111]">
+                                      {tr.latency_ms} MS
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </article>
               );
             })}
             {history.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-800 py-14 text-center text-xs text-slate-500">
-                Click a quick prompt above to run the Refund Agent live against Neon orders.
+              <div className="border border-dashed border-[#E2DFD7] px-4 py-14 text-center font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8880]">
+                Select a quick scenario above to run the refund agent against Neon orders
               </div>
             )}
           </div>
         </div>
 
-        {/* Right: Live Mock Orders */}
-        <div className="console-card overflow-hidden xl:col-span-5">
-          <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+        {/* Right: Live Mock Orders Ledger */}
+        <div className="flex flex-col xl:col-span-5">
+          <div className="flex items-end justify-between border-b border-[#E2DFD7] px-6 py-4">
             <div>
-              <h2 className="text-sm font-semibold text-white">Live Mock Orders</h2>
-              <p className="text-xs text-slate-400">Auto-refreshes after every agent turn</p>
+              <div className="ledger-eyebrow">Database State</div>
+              <h2 className="mt-1 font-display text-[18px] font-semibold tracking-[-0.02em] text-[#111111]">
+                mock_orders
+              </h2>
             </div>
-            <button onClick={loadOrders} className="console-btn-secondary px-2.5 py-1.5 text-xs">
-              <RefreshCw className="h-3.5 w-3.5" />
+            <button
+              type="button"
+              onClick={loadOrders}
+              disabled={loadingOrders}
+              className="ledger-btn-subtle"
+            >
+              {loadingOrders ? "Sync…" : "Refresh"}
             </button>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950/60 text-slate-400">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Order</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium">Total</th>
-                  <th className="px-4 py-3 font-medium">Refund</th>
+            <table className="w-full text-left">
+              <thead className="border-b border-[#111111] bg-[#F6F5F1]">
+                <tr className="ledger-eyebrow">
+                  <th className="px-6 py-2.5 font-medium">Order</th>
+                  <th className="px-3 py-2.5 font-medium">Status</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Total</th>
+                  <th className="px-6 py-2.5 font-medium">Refund</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80">
-                {orders.map((o) => (
-                  <tr key={o.order_id} className="hover:bg-slate-800/30">
-                    <td className="px-4 py-3">
-                      <div className="font-mono font-medium text-white">{o.order_id}</div>
-                      <div className="text-[11px] text-slate-500">{o.customer_name}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${orderStatusBadge(o.status)}`}>
-                        {o.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-200">₹{o.total_inr.toFixed(0)}</td>
-                    <td className="px-4 py-3">
-                      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${refundBadge(o.refund_status)}`}>
-                        {o.refund_status}
-                      </span>
+              <tbody className="divide-y divide-[#E2DFD7] font-mono text-[12px]">
+                {orders.map((o) => {
+                  const active = orderId === o.order_id;
+                  return (
+                    <tr
+                      key={o.order_id}
+                      onClick={() => setOrderId(o.order_id)}
+                      className={`cursor-pointer transition-colors ${
+                        active ? "bg-[#EFECE4]" : "hover:bg-[#F6F5F1]"
+                      }`}
+                    >
+                      <td className="relative px-6 py-3">
+                        {active && (
+                          <span
+                            className="absolute bottom-0 left-0 top-0 w-[2px] bg-[#D9381E]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="font-semibold text-[#111111] whitespace-nowrap">
+                          {o.order_id}
+                        </div>
+                        <div className="font-sans text-[11px] text-[#52524E]">
+                          {o.customer_name}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className={orderBadgeClass(o.status)}>{o.status}</span>
+                      </td>
+                      <td className="mono-num px-3 py-3 text-right font-semibold text-[#111111]">
+                        ₹{o.total_inr.toFixed(0)}
+                      </td>
+                      <td className="px-6 py-3">
+                        <span
+                          className={o.refund_status === "refunded" ? "badge-ok" : "badge-neutral"}
+                        >
+                          {o.refund_status}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {orders.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={4}
+                      className="px-6 py-10 text-center text-[11px] uppercase tracking-[0.08em] text-[#8A8880]"
+                    >
+                      No orders found
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

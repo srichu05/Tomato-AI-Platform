@@ -9,16 +9,21 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "sans-serif"],
-        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
+        display: ["var(--font-space-grotesk)", "system-ui", "sans-serif"],
+        sans: ["var(--font-inter)", "system-ui", "-apple-system", "sans-serif"],
+        mono: ["var(--font-plus-jakarta)", "system-ui", "sans-serif"],
       },
       colors: {
-        console: {
-          bg: "#070b14",
-          panel: "#0f172a",
-          card: "#111b2e",
-          border: "#1e293b",
-          muted: "#94a3b8",
+        paper: "#F6F5F1",
+        rule: "#E2DFD7",
+        ink: {
+          DEFAULT: "#111111",
+          secondary: "#52524E",
+          muted: "#8A8880",
+        },
+        vermilion: {
+          DEFAULT: "#D9381E",
+          hover: "#BF3019",
         },
       },
     },

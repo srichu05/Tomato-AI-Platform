@@ -1,12 +1,39 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Play, RefreshCw, Sparkles } from "lucide-react";
 import { api, GatewayTestResult, ShadowReport } from "@/lib/api";
+import {
+  LedgerNotice,
+  MenuSelect,
+  SectionHeader,
+  SegmentedControl,
+  ToggleSwitch,
+} from "./ui";
+
+const MODEL_OPTIONS = [
+  { value: "auto", label: "auto", meta: "policy" },
+  { value: "openai/gpt-oss-20b", label: "openai/gpt-oss-20b", meta: "groq" },
+  { value: "openai/gpt-oss-120b", label: "openai/gpt-oss-120b", meta: "groq" },
+  { value: "gemini-3.5-flash-lite", label: "gemini-3.5-flash-lite", meta: "gemini" },
+];
+
+const CHAOS_OPTIONS = [
+  { value: "", label: "Healthy" },
+  { value: "groq", label: "Fail Groq" },
+  { value: "gemini", label: "Fail Gemini" },
+];
+
+const SHADOW_MODEL_OPTIONS = [
+  { value: "", label: "Disabled" },
+  { value: "groq:openai/gpt-oss-120b", label: "groq:openai/gpt-oss-120b" },
+  { value: "groq:openai/gpt-oss-20b", label: "groq:openai/gpt-oss-20b" },
+  { value: "gemini:gemini-3.5-flash-lite", label: "gemini:gemini-3.5-flash-lite" },
+];
 
 export default function ShadowPlaygroundTab() {
   const [report, setReport] = useState<ShadowReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshingReport, setRefreshingReport] = useState(false);
 
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("auto");
@@ -14,17 +41,23 @@ export default function ShadowPlaygroundTab() {
   const [shadowModel, setShadowModel] = useState("");
   const [temperature, setTemperature] = useState("0");
   const [cacheBypass, setCacheBypass] = useState(false);
-  const [prompt, setPrompt] = useState("Reply with one sentence describing Tomato AI Platform. My phone is 9876543210.");
+  const [prompt, setPrompt] = useState(
+    "Reply with one sentence describing Tomato AI Platform. My phone is 9876543210."
+  );
   const [testing, setTesting] = useState(false);
   const [minting, setMinting] = useState(false);
   const [result, setResult] = useState<GatewayTestResult | null>(null);
+  const [copiedBody, setCopiedBody] = useState(false);
 
   const loadReport = useCallback(async () => {
+    setRefreshingReport(true);
     try {
       const res = await api.shadowReport(24);
       setReport(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load shadow report");
+    } finally {
+      setRefreshingReport(false);
     }
   }, []);
 
@@ -48,7 +81,7 @@ export default function ShadowPlaygroundTab() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!apiKey.trim()) {
-      setError("Mint a test key or paste an existing tm_... API key first.");
+      setError("Mint an eval key or paste an existing tm_... API key first.");
       return;
     }
     setTesting(true);
@@ -72,231 +105,272 @@ export default function ShadowPlaygroundTab() {
     }
   };
 
+  const formattedBody = result
+    ? typeof result.body === "string"
+      ? result.body
+      : JSON.stringify(result.body, null, 2)
+    : "";
+
+  const copyResponse = async () => {
+    if (!formattedBody) return;
+    await navigator.clipboard.writeText(formattedBody);
+    setCopiedBody(true);
+    setTimeout(() => setCopiedBody(false), 1600);
+  };
+
+  const buckets = [
+    { label: "Primary Traffic", badge: "badge-ok", tag: "LIVE", data: report?.primary },
+    { label: "Shadow Traffic (Candidate)", badge: "badge-neutral", tag: "SHADOW", data: report?.shadow },
+  ];
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Shadow Traffic & Gateway Playground</h1>
-          <p className="text-sm text-slate-400">
-            Compare primary vs shadow candidates and test chaos fallback, semantic cache, and PII redaction live.
-          </p>
-        </div>
-        <button onClick={loadReport} className="console-btn-secondary text-xs">
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh Report
-        </button>
-      </div>
+    <div className="space-y-8">
+      <SectionHeader
+        eyebrow="05 / Chaos & Shadow Lab"
+        title="Playground & Shadow"
+        description="Compare primary vs shadow candidate traffic and fire live requests with X-Tomato-Chaos failover, shadow mirroring, and PII redaction."
+        actions={
+          <button
+            type="button"
+            onClick={loadReport}
+            disabled={refreshingReport}
+            className="ledger-btn-secondary"
+          >
+            {refreshingReport ? "Refreshing…" : "Refresh Report"}
+          </button>
+        }
+      />
 
-      {error && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
-          {error}
-        </div>
-      )}
+      {error && <LedgerNotice variant="err">{error}</LedgerNotice>}
 
-      {/* Shadow Comparison Cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {[
-          { label: "Primary Traffic", data: report?.primary, accent: "text-emerald-300" },
-          { label: "Shadow Traffic (Candidate)", data: report?.shadow, accent: "text-indigo-300" },
-        ].map((card) => (
-          <div key={card.label} className="console-card p-5">
-            <div className={`text-xs font-semibold uppercase tracking-wide ${card.accent}`}>{card.label}</div>
-            <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <div>
-                <div className="text-[11px] text-slate-500">Requests</div>
-                <div className="font-mono text-lg font-semibold text-white">{card.data?.count ?? 0}</div>
+      {/* Ruled Shadow Comparison Ledger */}
+      <section className="ledger-panel border-t-2 border-t-[#111111]">
+        <div className="grid grid-cols-1 divide-y divide-[#E2DFD7] md:grid-cols-2 md:divide-x md:divide-y-0">
+          {buckets.map((bucket) => (
+            <div key={bucket.label} className="p-6">
+              <div className="flex items-center justify-between gap-2 border-b border-[#E2DFD7] pb-3">
+                <span className="ledger-eyebrow text-[#111111]">{bucket.label}</span>
+                <span className={bucket.badge}>{bucket.tag}</span>
               </div>
-              <div>
-                <div className="text-[11px] text-slate-500">Avg / p95</div>
-                <div className="font-mono text-sm font-semibold text-sky-300">
-                  {Math.round(card.data?.avg_latency_ms ?? 0)} / {Math.round(card.data?.p95_latency_ms ?? 0)} ms
+              <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5">
+                <div>
+                  <div className="ledger-eyebrow">Requests</div>
+                  <div className="metric-hero mt-1 text-[32px] font-semibold leading-none text-[#111111]">
+                    {(bucket.data?.count ?? 0).toLocaleString()}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">Avg Cost</div>
-                <div className="font-mono text-sm font-semibold text-slate-200">
-                  ₹{(card.data?.avg_cost_inr ?? 0).toFixed(6)}
+                <div>
+                  <div className="ledger-eyebrow">Error Rate</div>
+                  <div
+                    className={`metric-hero mt-1 text-[32px] font-semibold leading-none ${
+                      (bucket.data?.error_rate ?? 0) > 0.05 ? "text-[#B91C1C]" : "text-[#111111]"
+                    }`}
+                  >
+                    {((bucket.data?.error_rate ?? 0) * 100).toFixed(1)}%
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500">Error Rate</div>
-                <div className="font-mono text-sm font-semibold text-slate-200">
-                  {((card.data?.error_rate ?? 0) * 100).toFixed(1)}%
+                <div>
+                  <div className="ledger-eyebrow">Avg / p95 ms</div>
+                  <div className="mono-num mt-1 text-[14px] font-semibold text-[#111111]">
+                    {Math.round(bucket.data?.avg_latency_ms ?? 0)} /{" "}
+                    {Math.round(bucket.data?.p95_latency_ms ?? 0)} ms
+                  </div>
+                </div>
+                <div>
+                  <div className="ledger-eyebrow">Avg Cost ₹</div>
+                  <div className="mono-num mt-1 text-[14px] font-semibold text-[#111111]">
+                    ₹{(bucket.data?.avg_cost_inr ?? 0).toFixed(6)}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
 
-      {/* Per-Model Shadow Breakdown */}
-      {report && report.by_model.length > 0 && (
-        <div className="console-card overflow-hidden">
-          <div className="border-b border-slate-800 px-5 py-3 text-sm font-semibold text-white">
-            Per-Model Comparison (24h)
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950/60 text-slate-400">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">Role</th>
+        {report && report.by_model.length > 0 && (
+          <div className="overflow-x-auto border-t border-[#E2DFD7]">
+            <table className="w-full text-left">
+              <thead className="border-b border-[#111111] bg-[#F6F5F1]">
+                <tr className="ledger-eyebrow">
+                  <th className="px-6 py-2.5 font-medium">Role</th>
                   <th className="px-4 py-2.5 font-medium">Provider / Model</th>
-                  <th className="px-4 py-2.5 font-medium">Count</th>
-                  <th className="px-4 py-2.5 font-medium">Avg / p95 ms</th>
-                  <th className="px-4 py-2.5 font-medium">Avg Cost (₹)</th>
-                  <th className="px-4 py-2.5 font-medium">Error Rate</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Count</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Avg / p95 ms</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Avg Cost ₹</th>
+                  <th className="px-6 py-2.5 text-right font-medium">Error Rate</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80">
+              <tbody className="divide-y divide-[#E2DFD7] font-mono text-[12px]">
                 {report.by_model.map((row, idx) => (
-                  <tr key={idx} className="hover:bg-slate-800/30">
-                    <td className="px-4 py-2.5">
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                          row.is_shadow ? "bg-indigo-500/15 text-indigo-300" : "bg-emerald-500/15 text-emerald-300"
-                        }`}
-                      >
+                  <tr key={idx} className="transition-colors hover:bg-[#F6F5F1]">
+                    <td className="px-6 py-3">
+                      <span className={row.is_shadow ? "badge-neutral" : "badge-ok"}>
                         {row.is_shadow ? "SHADOW" : "PRIMARY"}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-slate-200">
+                    <td className="px-4 py-3 font-semibold text-[#111111]">
                       {row.provider}/{row.model_used}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-slate-300">{row.count}</td>
-                    <td className="px-4 py-2.5 font-mono text-sky-300">
+                    <td className="mono-num px-4 py-3 text-right text-[#111111]">
+                      {row.count.toLocaleString()}
+                    </td>
+                    <td className="mono-num px-4 py-3 text-right text-[#52524E]">
                       {Math.round(row.avg_latency_ms)} / {Math.round(row.p95_latency_ms)}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-slate-200">₹{row.avg_cost_inr.toFixed(6)}</td>
-                    <td className="px-4 py-2.5 font-mono text-slate-300">{(row.error_rate * 100).toFixed(1)}%</td>
+                    <td className="mono-num px-4 py-3 text-right text-[#111111]">
+                      ₹{row.avg_cost_inr.toFixed(6)}
+                    </td>
+                    <td className="mono-num px-6 py-3 text-right text-[#52524E]">
+                      {(row.error_rate * 100).toFixed(1)}%
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </section>
 
       {/* Interactive Live Gateway Tester */}
-      <form onSubmit={handleSend} className="console-card space-y-4 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Sparkles className="h-4 w-4 text-rose-400" />
-            Live Gateway Tester (<code className="font-mono text-xs text-slate-400">POST /v1/chat/completions</code>)
+      <form
+        onSubmit={handleSend}
+        className="ledger-panel space-y-5 border-t-2 border-t-[#111111] p-6"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E2DFD7] pb-4">
+          <div>
+            <div className="ledger-eyebrow">Data Plane Harness</div>
+            <h2 className="mt-1 font-display text-[18px] font-semibold tracking-[-0.02em] text-[#111111]">
+              Live Gateway Tester
+            </h2>
+            <p className="mt-0.5 font-mono text-[11px] text-[#8A8880]">
+              POST /v1/chat/completions
+            </p>
           </div>
           <button
             type="button"
             onClick={handleMintKey}
             disabled={minting}
-            className="console-btn-secondary py-1.5 text-xs"
+            className="ledger-btn-secondary"
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            {minting ? "Minting…" : "Mint Eval Key"}
+            {minting ? "Minting…" : "+ Mint Eval Key"}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">Bearer API Key (tm_...)</label>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-6">
+            <label htmlFor="pg-api-key" className="ledger-eyebrow mb-1.5 block">
+              Bearer API Key (tm_...)
+            </label>
             <input
+              id="pg-api-key"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Click 'Mint Eval Key' or paste tm_..."
-              className="console-input w-full font-mono text-xs"
+              placeholder="Mint an eval key or paste tm_..."
+              className="ledger-input w-full font-mono text-[12px]"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">Model</label>
-              <select value={model} onChange={(e) => setModel(e.target.value)} className="console-input w-full font-mono text-xs">
-                <option value="auto">auto</option>
-                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
-                <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">Temperature</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                max="1.5"
-                value={temperature}
-                onChange={(e) => setTemperature(e.target.value)}
-                className="console-input w-full font-mono text-xs"
-              />
-            </div>
+          <div className="lg:col-span-4">
+            <span className="ledger-eyebrow mb-1.5 block">Model</span>
+            <MenuSelect
+              options={MODEL_OPTIONS}
+              value={model}
+              onChange={setModel}
+              ariaLabel="Model"
+            />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="pg-temp" className="ledger-eyebrow mb-1.5 block">
+              Temperature
+            </label>
+            <input
+              id="pg-temp"
+              type="number"
+              step="0.1"
+              min="0"
+              max="1.5"
+              value={temperature}
+              onChange={(e) => setTemperature(e.target.value)}
+              className="ledger-input w-full font-mono text-[12px] tabular-nums"
+            />
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">X-Tomato-Chaos</label>
-            <select value={chaosProvider} onChange={(e) => setChaosProvider(e.target.value)} className="console-input w-full font-mono text-xs">
-              <option value="">None (Healthy)</option>
-              <option value="groq">fail-provider=groq</option>
-              <option value="gemini">fail-provider=gemini</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">X-Tomato-Shadow-Model</label>
-            <select value={shadowModel} onChange={(e) => setShadowModel(e.target.value)} className="console-input w-full font-mono text-xs">
-              <option value="">Disabled</option>
-              <option value="groq:openai/gpt-oss-120b">groq:openai/gpt-oss-120b</option>
-              <option value="groq:openai/gpt-oss-20b">groq:openai/gpt-oss-20b</option>
-              <option value="gemini:gemini-3.5-flash-lite">gemini:gemini-3.5-flash-lite</option>
-            </select>
-          </div>
-          <label className="flex items-center gap-2 pt-6 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={cacheBypass}
-              onChange={(e) => setCacheBypass(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-950"
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-4">
+            <span className="ledger-eyebrow mb-1.5 block">X-Tomato-Chaos</span>
+            <SegmentedControl
+              options={CHAOS_OPTIONS}
+              value={chaosProvider}
+              onChange={setChaosProvider}
+              ariaLabel="X-Tomato-Chaos provider failure"
+              fullWidth
             />
-            Send <code className="font-mono">X-Tomato-Cache: bypass</code>
-          </label>
+          </div>
+          <div className="lg:col-span-5">
+            <span className="ledger-eyebrow mb-1.5 block">X-Tomato-Shadow-Model</span>
+            <MenuSelect
+              options={SHADOW_MODEL_OPTIONS}
+              value={shadowModel}
+              onChange={setShadowModel}
+              ariaLabel="X-Tomato-Shadow-Model"
+            />
+          </div>
+          <div className="pb-1.5 lg:col-span-3">
+            <ToggleSwitch
+              id="pg-cache-bypass"
+              checked={cacheBypass}
+              onChange={setCacheBypass}
+              label="X-Tomato-Cache: bypass"
+            />
+          </div>
         </div>
 
         <div>
-          <label className="mb-1 block text-xs text-slate-400">Prompt</label>
+          <label htmlFor="pg-prompt" className="ledger-eyebrow mb-1.5 block">
+            Prompt
+          </label>
           <textarea
+            id="pg-prompt"
             rows={3}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            className="console-input w-full"
+            className="ledger-input w-full leading-relaxed"
           />
         </div>
 
-        <button type="submit" disabled={testing} className="console-btn-primary">
-          <Play className="h-4 w-4" />
-          {testing ? "Calling Gateway…" : "Send Request"}
-        </button>
+        <div className="flex items-center justify-end">
+          <button type="submit" disabled={testing} className="ledger-btn-accent px-5 py-2.5">
+            {testing ? "Calling Gateway…" : "Send Request"}
+          </button>
+        </div>
 
         {result && (
-          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950 p-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`rounded px-2 py-0.5 font-mono text-xs font-semibold ${
-                  result.status < 400 ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
-                }`}
-              >
-                HTTP {result.status}
-              </span>
-              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-300">
-                RTT {result.latencyClientMs} ms
-              </span>
-              {Object.entries(result.headers).map(([k, v]) => (
-                <span
-                  key={k}
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-sky-300"
-                >
-                  {k}: <strong className="text-white">{v}</strong>
+          <div className="border border-[#111111] bg-[#F6F5F1]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD7] bg-white px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span className={result.status < 400 ? "badge-ok" : "badge-err"}>
+                  HTTP {result.status}
                 </span>
-              ))}
+                <span className="badge-neutral tabular-nums">RTT {result.latencyClientMs} MS</span>
+                {Object.entries(result.headers).map(([k, v]) => (
+                  <span
+                    key={k}
+                    className="rounded-[2px] border border-[#E2DFD7] bg-[#F6F5F1] px-2 py-0.5 text-[10px] text-[#52524E] whitespace-nowrap"
+                  >
+                    {k}: <strong className="text-[#111111]">{v}</strong>
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={copyResponse}
+                className="ledger-btn-subtle py-1 text-[10px]"
+              >
+                {copiedBody ? "Copied" : "Copy JSON"}
+              </button>
             </div>
-            <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs text-slate-200">
-              {typeof result.body === "string" ? result.body : JSON.stringify(result.body, null, 2)}
+            <pre className="max-h-80 overflow-auto p-4 font-mono text-[12px] leading-relaxed text-[#111111]">
+              {formattedBody}
             </pre>
           </div>
         )}
