@@ -6,8 +6,10 @@ Usage:
 
 import argparse
 import asyncio
+import os
 import sys
-from typing import List, Tuple
+from typing import List, Optional, Set, Tuple
+from urllib.parse import urlparse
 
 import httpx
 
@@ -22,9 +24,76 @@ def _record(results: List[Tuple[str, bool, str]], name: str, ok: bool, detail: s
     print(f"[{badge}] {name}: {detail}")
 
 
-async def verify_live(base_url: str) -> int:
+def _resolve_admin_key(explicit: Optional[str], base_url: str) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    env_key = os.environ.get("ADMIN_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    host = (urlparse(base_url).hostname or "").lower()
+    if host in ("localhost", "127.0.0.1"):
+        try:
+            from dotenv import dotenv_values
+
+            vals = dotenv_values(".env")
+            local_key = (vals.get("ADMIN_API_KEY") or "").strip()
+            if local_key:
+                return local_key
+        except Exception:
+            pass
+    return ""
+
+
+async def _cleanup_eval_teams(
+    client: httpx.AsyncClient,
+    minted_prefixes: Set[str],
+    admin_key: str,
+) -> None:
+    if not minted_prefixes:
+        return
+    if not admin_key:
+        print("\n[WARN] --cleanup skipped: set --admin-key or ADMIN_API_KEY.")
+        return
+
+    # Give the in-process Valkey trace worker a brief window to flush pending
+    # trace rows before deleting the temporary eval teams.
+    await asyncio.sleep(3.0)
+    headers = {"X-Admin-Key": admin_key}
+    removed = 0
+    try:
+        r_teams = await client.get("/api/teams")
+        if r_teams.status_code != 200:
+            print(f"\n[WARN] Cleanup could not list teams (HTTP {r_teams.status_code}).")
+            return
+        for team in r_teams.json().get("teams", []):
+            name = str(team.get("name", ""))
+            tid = str(team.get("id", ""))
+            if not name.startswith("eval-team-") or not tid:
+                continue
+            r_keys = await client.get(f"/api/teams/{tid}/keys")
+            if r_keys.status_code != 200:
+                continue
+            prefixes = {str(k.get("key_prefix", "")) for k in r_keys.json().get("keys", [])}
+            if prefixes & minted_prefixes:
+                r_del = await client.delete(f"/api/teams/{tid}", headers=headers)
+                if r_del.status_code == 200:
+                    removed += 1
+                    print(f"[CLEANUP] Deleted temporary team {name} ({tid[:8]}...)")
+                else:
+                    print(f"[WARN] Failed deleting {name} (HTTP {r_del.status_code}).")
+        print(f"[CLEANUP] Removed {removed}/{len(minted_prefixes)} temporary eval team(s).")
+    except Exception as exc:
+        print(f"\n[WARN] Cleanup failed: {type(exc).__name__}")
+
+
+async def verify_live(
+    base_url: str,
+    cleanup: bool = False,
+    admin_key: Optional[str] = None,
+) -> int:
     base = base_url.rstrip("/")
     results: List[Tuple[str, bool, str]] = []
+    minted_prefixes: Set[str] = set()
 
     async with httpx.AsyncClient(base_url=base, timeout=45.0) as client:
         # 1. Health check (Neon SELECT 1 + Valkey PING)
@@ -57,6 +126,8 @@ async def verify_live(base_url: str) -> int:
             data = r.json()
             api_key = data.get("api_key", "")
             ok = r.status_code == 200 and api_key.startswith("tm_")
+            if ok:
+                minted_prefixes.add(api_key[:11])
             _record(results, "3. POST /api/eval/team", ok, f"status={r.status_code}, prefix={api_key[:7]}...")
         except Exception as exc:
             _record(results, "3. POST /api/eval/team", False, type(exc).__name__)
@@ -68,6 +139,7 @@ async def verify_live(base_url: str) -> int:
         auth_hdr = {"Authorization": f"Bearer {api_key}"}
 
         # 4a. Non-streaming auto routing + tools passthrough
+        primary_provider = ""
         try:
             r = await client.post(
                 "/v1/chat/completions",
@@ -88,12 +160,13 @@ async def verify_live(base_url: str) -> int:
                     ],
                 },
             )
-            ok = r.status_code == 200 and bool(r.headers.get("x-tomato-provider"))
+            primary_provider = r.headers.get("x-tomato-provider", "")
+            ok = r.status_code == 200 and bool(primary_provider)
             _record(
                 results,
                 "4a. /v1/chat/completions (auto + tools)",
                 ok,
-                f"status={r.status_code}, provider={r.headers.get('x-tomato-provider')}, model={r.headers.get('x-tomato-model')}",
+                f"status={r.status_code}, provider={primary_provider}, model={r.headers.get('x-tomato-model')}",
             )
         except Exception as exc:
             _record(results, "4a. /v1/chat/completions (auto + tools)", False, type(exc).__name__)
@@ -128,9 +201,9 @@ async def verify_live(base_url: str) -> int:
         except Exception as exc:
             _record(results, "4b. /v1/chat/completions (SSE stream)", False, type(exc).__name__)
 
-        # 5. Chaos header injection (must fail over without poisoning CB)
+        # 5. Chaos header injection (target primary winner so real failover + CB isolation are tested)
         try:
-            chaos_target = providers[0] if providers else "groq"
+            chaos_target = primary_provider or (providers[0] if providers else "groq")
             rc = await client.post(
                 "/v1/chat/completions",
                 headers={**auth_hdr, "X-Tomato-Chaos": f"fail-provider={chaos_target}"},
@@ -201,22 +274,29 @@ async def verify_live(base_url: str) -> int:
         # 7. Semantic cache MISS -> HIT (separate eval key so RPM is fresh)
         try:
             rk2 = await client.post("/api/eval/team", json={"rpm": 20, "budget_inr": 10.0})
-            k2_hdr = {"Authorization": f"Bearer {rk2.json()['api_key']}"}
+            k2_raw = rk2.json()["api_key"]
+            minted_prefixes.add(k2_raw[:11])
+            k2_hdr = {"Authorization": f"Bearer {k2_raw}"}
             cache_prompt = "In one sentence, what does a food delivery app do? [verify-live-cache]"
             c1 = await client.post(
                 "/v1/chat/completions",
                 headers=k2_hdr,
                 json={"model": "auto", "temperature": 0.0, "max_tokens": 48, "messages": [{"role": "user", "content": cache_prompt}]},
             )
-            await asyncio.sleep(1.5)
-            c2 = await client.post(
-                "/v1/chat/completions",
-                headers=k2_hdr,
-                json={"model": "auto", "temperature": 0.0, "max_tokens": 48, "messages": [{"role": "user", "content": cache_prompt}]},
-            )
+            c2 = None
+            for _ in range(3):
+                await asyncio.sleep(2.0)
+                c2 = await client.post(
+                    "/v1/chat/completions",
+                    headers=k2_hdr,
+                    json={"model": "auto", "temperature": 0.0, "max_tokens": 48, "messages": [{"role": "user", "content": cache_prompt}]},
+                )
+                if c2.status_code == 200 and c2.headers.get("x-tomato-cache") == "HIT":
+                    break
             ok = (
                 c1.status_code == 200
                 and c1.headers.get("x-tomato-cache") == "MISS"
+                and c2 is not None
                 and c2.status_code == 200
                 and c2.headers.get("x-tomato-cache") == "HIT"
                 and c2.headers.get("x-tomato-cost-inr") == "0.000000"
@@ -225,7 +305,7 @@ async def verify_live(base_url: str) -> int:
                 results,
                 "7. Semantic cache MISS -> HIT",
                 ok,
-                f"c1={c1.headers.get('x-tomato-cache')}, c2={c2.headers.get('x-tomato-cache')}, sim={c2.headers.get('x-tomato-cache-similarity')}, cost={c2.headers.get('x-tomato-cost-inr')}",
+                f"c1={c1.headers.get('x-tomato-cache')}, c2={c2.headers.get('x-tomato-cache') if c2 else 'none'}, sim={c2.headers.get('x-tomato-cache-similarity') if c2 else 'none'}, cost={c2.headers.get('x-tomato-cost-inr') if c2 else 'none'}",
             )
         except Exception as exc:
             _record(results, "7. Semantic cache MISS -> HIT", False, type(exc).__name__)
@@ -238,6 +318,10 @@ async def verify_live(base_url: str) -> int:
             except Exception as exc:
                 _record(results, f"8{chr(96 + idx)}. GET {path}", False, type(exc).__name__)
 
+        if cleanup:
+            resolved_key = _resolve_admin_key(admin_key, base)
+            await _cleanup_eval_teams(client, minted_prefixes, resolved_key)
+
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)
     print(f"\nContract verification complete: {passed}/{total} checks passed.")
@@ -247,8 +331,10 @@ async def verify_live(base_url: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify Tomato AI Platform live deployment contract")
     parser.add_argument("--base-url", required=True, help="Deployed gateway URL, e.g. https://tomato-ai-gateway.onrender.com")
+    parser.add_argument("--cleanup", action="store_true", help="Delete temporary eval-team-* records created by this run")
+    parser.add_argument("--admin-key", default=None, help="Admin API key for --cleanup (defaults to ADMIN_API_KEY env var)")
     args = parser.parse_args()
-    sys.exit(asyncio.run(verify_live(args.base_url)))
+    sys.exit(asyncio.run(verify_live(args.base_url, cleanup=args.cleanup, admin_key=args.admin_key)))
 
 
 if __name__ == "__main__":

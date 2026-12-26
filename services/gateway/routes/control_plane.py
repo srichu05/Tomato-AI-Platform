@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -344,3 +345,53 @@ async def revoke_api_key(key_id: str) -> JSONResponse:
 
     await _invalidate_key_hashes([str(key_hash)])
     return JSONResponse(status_code=200, content={"id": key_id, "revoked": True})
+
+
+@router.delete("/teams/{team_id}", dependencies=[Depends(require_admin_key)])
+async def delete_team(team_id: str) -> JSONResponse:
+    """Delete a team, its traces, cascaded API keys/cache rows, and purge Valkey cache."""
+    try:
+        parsed_id = str(UUID(team_id))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": "Invalid team_id UUID.", "type": "invalid_request_error"}},
+        ) from exc
+
+    pool = get_db_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            exists = await conn.fetchval("SELECT 1 FROM teams WHERE id = $1::uuid", parsed_id)
+            if not exists:
+                raise HTTPException(status_code=404, detail={"error": {"message": "Team not found."}})
+
+            key_rows = await conn.fetch(
+                "SELECT key_hash FROM api_keys WHERE team_id = $1::uuid",
+                parsed_id,
+            )
+            deleted_traces = await conn.execute(
+                "DELETE FROM traces WHERE team_id = $1::uuid",
+                parsed_id,
+            )
+            await conn.execute(
+                "DELETE FROM teams WHERE id = $1::uuid",
+                parsed_id,
+            )
+
+    await _invalidate_key_hashes([str(r["key_hash"]) for r in key_rows])
+    trace_count = 0
+    if isinstance(deleted_traces, str) and deleted_traces.startswith("DELETE "):
+        try:
+            trace_count = int(deleted_traces.split(" ", 1)[1])
+        except ValueError:
+            trace_count = 0
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "id": parsed_id,
+            "deleted": True,
+            "invalidated_keys": len(key_rows),
+            "deleted_traces": trace_count,
+        },
+    )

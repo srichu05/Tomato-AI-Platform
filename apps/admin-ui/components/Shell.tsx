@@ -254,8 +254,8 @@ export default function Shell() {
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#047857]" aria-hidden="true" />
             PII Redaction Active (Phone / Email / Aadhaar / PAN / Hindi)
           </span>
-          <span className="tabular-nums" title={API_BASE_URL}>
-            API {API_BASE_URL}
+          <span className="tabular-nums" title={API_BASE_URL || "Same-origin proxy"}>
+            API {API_BASE_URL || "same-origin"}
           </span>
         </div>
       </footer>
