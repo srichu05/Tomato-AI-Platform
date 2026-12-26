@@ -55,3 +55,5 @@ desktop.ini
 
 # Local problem brief PDF (remove this line if you want it in the repo)
 Tomato-AI PS.pdf
+.agents/
+skills-lock.json
