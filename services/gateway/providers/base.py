@@ -74,7 +74,12 @@ class BaseProviderAdapter(ABC):
 
         if resp.status_code >= 400:
             detail = _extract_error_message(resp)
-            retryable = resp.status_code == 429 or resp.status_code >= 500
+            is_tool_use_failed = (
+                self.name == "groq"
+                and resp.status_code == 400
+                and ("tool_use_failed" in resp.text.lower() or "failed to call a function" in detail.lower())
+            )
+            retryable = resp.status_code == 429 or resp.status_code >= 500 or is_tool_use_failed
             raise ProviderError(self.name, resp.status_code, detail, retryable=retryable)
 
         return resp.json(), resp.status_code

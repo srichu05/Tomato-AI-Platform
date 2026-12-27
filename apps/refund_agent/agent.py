@@ -220,6 +220,20 @@ async def run_refund_agent(
             },
             timeout=30.0,
         )
+        if resp.status_code == 400 and model != "gemini-3.5-flash-lite":
+            logger.warning("Refund agent got HTTP 400 on model=%s; retrying once on gemini-3.5-flash-lite.", model)
+            resp = await http_client.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": "gemini-3.5-flash-lite",
+                    "messages": messages,
+                    "tools": TOOL_SCHEMAS,
+                    "tool_choice": "auto",
+                    "temperature": 0.0,
+                },
+                timeout=30.0,
+            )
         if resp.status_code >= 400:
             logger.warning("Refund agent gateway call returned HTTP %s", resp.status_code)
             final_reply = f"Unable to complete request right now (gateway HTTP {resp.status_code})."
@@ -236,24 +250,42 @@ async def run_refund_agent(
             final_reply = str(assistant_msg.get("content") or "").strip()
             break
 
-        # Append assistant message preserving tool_calls verbatim for OpenAI multi-turn spec
-        messages.append(
-            {
-                "role": "assistant",
-                "content": assistant_msg.get("content"),
-                "tool_calls": tool_calls,
-            }
-        )
-
+        # Strip provider-specific keys (e.g. reasoning/refusal/extra_content) so
+        # multi-turn tool replay stays strictly OpenAI-compatible across providers.
+        sanitized_tool_calls: List[Dict[str, Any]] = []
+        call_records: List[tuple] = []
         for tc in tool_calls:
             fn = tc.get("function") or {}
             fn_name = str(fn.get("name") or "")
-            raw_args = fn.get("arguments") or "{}"
-            try:
-                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except Exception:
-                parsed_args = {}
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, str):
+                args_str = raw_args or "{}"
+                try:
+                    parsed_args = json.loads(args_str)
+                except Exception:
+                    parsed_args = {}
+            else:
+                parsed_args = dict(raw_args or {})
+                args_str = json.dumps(parsed_args, ensure_ascii=False)
+            call_id = str(tc.get("id") or f"call_{fn_name}")
+            sanitized_tool_calls.append(
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": fn_name, "arguments": args_str},
+                }
+            )
+            call_records.append((call_id, fn_name, parsed_args))
 
+        messages.append(
+            {
+                "role": "assistant",
+                "content": str(assistant_msg.get("content") or ""),
+                "tool_calls": sanitized_tool_calls,
+            }
+        )
+
+        for call_id, fn_name, parsed_args in call_records:
             result = await _dispatch_tool(fn_name, parsed_args, db_pool)
             if fn_name == "issue_refund" and result.get("refunded") is True:
                 order_updated = True
@@ -262,7 +294,7 @@ async def run_refund_agent(
             messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc.get("id") or f"call_{fn_name}",
+                    "tool_call_id": call_id,
                     "name": fn_name,
                     "content": json.dumps(result, ensure_ascii=False),
                 }

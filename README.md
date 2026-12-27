@@ -45,8 +45,9 @@ Tomato's unified, OpenAI-compatible AI platform built on a **100% free-tier stac
 
 *(Note: `X-Tomato-Chaos: fail-provider=<name>` simulates a single-request failure and triggers fallback without tripping the global breaker.)*
 
-### API Keys & Demo Access
+### Test Logins & Demo Access
 - **Incognito UI access:** Read-only dashboard views, Prompt Registry promotion, Eval Runner, Refund Agent sandbox, and Gateway Playground work directly in an **incognito window** with no login required.
+- **Demo Admin Key (for Tab 02 Teams & Keys CRUD):** `tomato-demo-admin-2026` *(non-privileged demo UI passphrase only; all real database, Valkey, and LLM provider credentials live strictly in Render environment variables and are never committed or exposed).*
 - **Automated eval keys:** `POST /api/eval/team` mints a fresh `tm_...` API key on demand (SHA-256 hashed at rest in Neon; raw key shown once).
 - **Control Plane auth:** Destructive/billing Control Plane routes (`POST / PATCH / DELETE /api/teams`, mint/revoke `/api/keys`) require `X-Admin-Key` matching `ADMIN_API_KEY` (stored in browser `sessionStorage` only — never hardcoded).
 - **Secrets hygiene:** `.env`, `.venv/`, `apps/admin-ui/node_modules/`, `apps/admin-ui/.next/`, `.agents/`, `skills-lock.json`, and `Tomato-AI PS.pdf` are gitignored; `render.yaml` uses `sync: false` for all secrets.
