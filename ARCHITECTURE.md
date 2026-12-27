@@ -8,8 +8,17 @@ Technical architecture, data model, engineering trade-offs, and walkthrough refe
 
 ```mermaid
 flowchart TB
-    UI["Next.js Admin UI\n(apps/admin-ui on Vercel Free)"] -->|"REST + CORS expose_headers"| GW
-    Client["Product Teams / Eval Suite"] -->|"POST /v1/chat/completions"| GW
+    Browser["Incognito Browser"] --> Vercel
+    Client["Product Teams / Eval Suite"] --> Vercel
+    Cron["cron-job.org (every 10 min)"] -->|"GET /health"| Vercel
+
+    subgraph Vercel["Single Live URL — Vercel Free (apps/admin-ui)"]
+        UI["Next.js 15 Swiss Editorial UI\n(same-origin requests)"]
+        Proxy["Streaming Proxy (lib/proxy.ts)\n/v1/*, /api/*, /health\nunbuffered SSE · maxDuration=60"]
+    end
+
+    UI --> Proxy
+    Proxy -->|"GATEWAY_ORIGIN\n(Render Free)"| GW
     Agent["Refund Reference Agent\n(apps/refund_agent)"] -->|"Strictly via /v1/chat/completions"| GW
 
     subgraph GW["Gateway & Control Plane (FastAPI on Render Free)"]
@@ -19,8 +28,8 @@ flowchart TB
 
     Hot <-->|"Key cache, RPM, Budgets, CB State, Cache stats"| Valkey["Aiven Valkey Free\n(TLS rediss://)"]
     Hot -.->|"Fire-and-forget XADD (tomato:traces)"| Valkey
-    Hot <-->|"Isolated pgvector lookup / async store"| Neon["Neon PostgreSQL + pgvector"]
-    Hot -->|"Shared httpx.AsyncClient (100/20)"| Groq["Groq API\n(gpt-oss-20b / 120b)"]
+    Hot <-->|"Isolated pgvector lookup / async store"| Neon["Neon PostgreSQL + pgvector\n(9 tables)"]
+    Hot -->|"Shared httpx.AsyncClient (100/20)"| Groq["Groq API\n(openai/gpt-oss-20b / 120b)"]
     Hot -->|"Shared httpx.AsyncClient (100/20)"| Gemini["Google Gemini API\n(gemini-3.5-flash-lite +\ngemini-embedding-001 @ 768)"]
 
     Valkey -->|"XREADGROUP COUNT 50 BLOCK 5000"| Worker["Trace Worker\n(services/worker/main.py)\nIn-process or standalone"]
@@ -38,25 +47,25 @@ flowchart TB
 
 ## 2. Data Model
 
-### Neon PostgreSQL + `pgvector` (`db/schema.sql`)
+### Neon PostgreSQL + `pgvector` — 9 Tables (`db/schema.sql`)
 
-| Table | Purpose | Key Columns & Indexes |
-|---|---|---|
-| `teams` | Tenant policy & budget config | `id UUID PK`, `name`, `routing_policy`, `budget_inr NUMERIC(12,4)`, `token_budget BIGINT`, `blocked_topics JSONB` |
-| `api_keys` | Hashed Bearer credentials | `id UUID PK`, `team_id FK`, `key_hash TEXT UNIQUE` (SHA-256 only), `key_prefix`, `rpm_limit INT`, `is_active BOOL` |
-| `prompts` | Logical prompt registry | `id UUID PK`, `name UNIQUE`, `active_version_id UUID NULL` (zero-deploy pointer) |
-| `prompt_versions` | Immutable versioned templates | `id UUID PK`, `prompt_id FK`, `version INT`, `template`, `variables JSONB`, `model`, `UNIQUE(prompt_id, version)` |
-| `eval_datasets` | Evaluation test cases | `id UUID PK`, `name`, `items JSONB` (`variables`, `expected_keywords` / `expected_json_keys`) |
-| `eval_runs` | Background comparison matrices | `id UUID PK`, `prompt_id FK`, `dataset_id FK`, `status`, `config JSONB`, `results JSONB` |
-| `semantic_cache` | Team-isolated vector cache | `id UUID PK`, `team_id FK`, `system_prompt_hash`, `embedding vector(768)`, `response_json JSONB`, `expires_at`; **HNSW cosine index** + `(team_id, system_prompt_hash, expires_at)` |
-| `traces` | Async observability ledger | `id UUID PK`, `team_id FK`, `api_key_id`, `route`, `provider`, `model_used`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_inr NUMERIC(12,6)`, `latency_ms`, `ttft_ms`, `status_code`, `error_type`, `cache_hit`, `fallback_used`, `pii_redacted`, `is_shadow`, `created_at` |
-| `mock_orders` | Reference refund agent DB | `order_id TEXT PK`, `customer_name`, `status`, `total_inr`, `delivered_at`, `items JSONB`, `refund_status` |
+| # | Table | Purpose | Key Columns & Indexes |
+|---|---|---|---|
+| 1 | `teams` | Tenant policy & budget config | `id UUID PK`, `name`, `routing_policy`, `budget_inr NUMERIC(12,4)`, `token_budget BIGINT`, `blocked_topics JSONB` |
+| 2 | `api_keys` | Hashed Bearer credentials | `id UUID PK`, `team_id FK ON DELETE CASCADE`, `key_hash TEXT UNIQUE` (SHA-256 only), `key_prefix`, `rpm_limit INT`, `is_active BOOL` |
+| 3 | `prompts` | Logical prompt registry | `id UUID PK`, `name UNIQUE`, `active_version_id UUID NULL` (zero-deploy pointer) |
+| 4 | `prompt_versions` | Immutable versioned templates | `id UUID PK`, `prompt_id FK ON DELETE CASCADE`, `version INT`, `template`, `variables JSONB`, `model`, `UNIQUE(prompt_id, version)` |
+| 5 | `eval_datasets` | Evaluation test cases | `id UUID PK`, `name`, `items JSONB` (`variables`, `expected_keywords` / `expected_json_keys`) |
+| 6 | `eval_runs` | Background comparison matrices | `id UUID PK`, `prompt_id FK`, `dataset_id FK`, `status`, `config JSONB`, `results JSONB` |
+| 7 | `semantic_cache` | Team-isolated vector cache | `id UUID PK`, `team_id FK ON DELETE CASCADE`, `system_prompt_hash`, `embedding vector(768)`, `response_json JSONB`, `expires_at`; **HNSW cosine index** + `(team_id, system_prompt_hash, expires_at)` |
+| 8 | `traces` | Async observability ledger | `id UUID PK`, `team_id FK ON DELETE SET NULL`, `api_key_id`, `route`, `provider`, `model_used`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_inr NUMERIC(12,6)`, `latency_ms`, `ttft_ms`, `status_code`, `error_type`, `cache_hit`, `fallback_used`, `pii_redacted`, `is_shadow`, `created_at` |
+| 9 | `mock_orders` | Reference refund agent DB | `order_id TEXT PK`, `customer_name`, `status`, `total_inr`, `delivered_at`, `items JSONB`, `refund_status` |
 
 ### Aiven Valkey Keyspace & TTLs
 
 | Key Pattern | Purpose | TTL |
 |---|---|---|
-| `apikey:{sha256}` | Cached auth context (`AuthenticatedKey` JSON); invalidated on `PATCH /api/teams/{id}` & `DELETE /api/keys/{id}` | `60 s` |
+| `apikey:{sha256}` | Cached auth context (`AuthenticatedKey` JSON); invalidated on `PATCH /api/teams/{id}`, `DELETE /api/teams/{id}`, and `DELETE /api/keys/{id}` | `60 s` |
 | `rpm:{api_key_id}:{YYYYMMDDHHMM}` | Atomic fixed-window RPM counter (`INCR` + `EXPIRE`) | `90 s` |
 | `budget:inr:{team_id}` / `budget:tokens:{team_id}` | Cached spend & token totals hydrated via `SET NX` from `traces` | `86400 s` |
 | `cb:{provider}:state` / `cb:{provider}:failures` | 3-state circuit breaker (`closed` / `open` / `half_open`) | `3600 s` |
@@ -71,15 +80,19 @@ flowchart TB
 ## 3. Key Engineering Trade-offs
 
 1. **FastAPI + `RUN_IN_PROCESS_WORKER` switch on Render Free:**
-   - One Python 3.12-slim container spawns the exact same `services.worker.main.run_worker()` coroutine inside FastAPI `lifespan` when `RUN_IN_PROCESS_WORKER=true` (fitting Render Free's single web service).
+   - One Python 3.12-slim container spawns the exact same `services.worker.main.run_worker()` coroutine inside FastAPI `lifespan` when `RUN_IN_PROCESS_WORKER=true` (fitting Render Free's single web service under `512 MB` RAM).
    - Setting `RUN_IN_PROCESS_WORKER=false` runs `services/worker` as a dedicated container (demonstrated in `docker-compose.yml`).
-2. **Neon PostgreSQL over Supabase Free:**
-   - Supabase Free pauses projects after 7 days of inactivity, risking downtime during the post-submission window (through 31 Jan). Neon Free scales smoothly with serverless cold wakeup and native `pgvector` HNSW indexes.
-3. **Aiven Valkey Free over Upstash Redis Free:**
+2. **Unified Vercel App Router streaming proxy over `next.config.mjs` `rewrites()`:**
+   - One live submission URL serves both the Next.js UI and all gateway/eval routes (`/v1/*`, `/api/*`, `/health`) with zero browser CORS.
+   - Dedicated Node.js route handlers (`apps/admin-ui/lib/proxy.ts`, `maxDuration = 60`, `dynamic = "force-dynamic"`) pipe `upstream.body` unbuffered, send `accept-encoding: identity` to prevent decompression/length mismatches, strip hop-by-hop headers (`Connection`, `Transfer-Encoding`), and preserve exact `Cache-Control: no-cache`, `X-Accel-Buffering: no`, `X-Tomato-*`, and `Retry-After` headers.
+   - Keeps Render Free, Neon Free (`SELECT 1`), and Aiven Valkey Free (`PING`) awake through **31 Jan** with a single `cron-job.org` 10-minute `GET /health` ping.
+3. **Neon PostgreSQL over Supabase Free:**
+   - Supabase Free pauses projects after 7 days of inactivity, risking downtime during the post-submission window. Neon Free supports fast serverless wakeup and native `pgvector` HNSW indexes.
+4. **Aiven Valkey Free over Upstash Redis Free:**
    - Long-polling Valkey Streams (`XREADGROUP ... BLOCK 5000`) continuously consumes Upstash's monthly command cap even when idle. Aiven Valkey Free provides dedicated TLS (`rediss://`) without per-command billing traps.
-4. **Native Gemini `gemini-embedding-001` (768 dims) over local embeddings:**
+5. **Native Gemini `gemini-embedding-001` (768 dims) over local embeddings:**
    - Render Free caps RAM at `512 MB`. Running local sentence-transformers risks OOM crashes; calling Gemini's embedding API via the shared `httpx.AsyncClient` pool keeps RAM tiny with a strict `4s` fail-open timeout.
-5. **Single shared `httpx.AsyncClient` (`max_connections=100, max_keepalive_connections=20`):**
+6. **Single shared `httpx.AsyncClient` (`max_connections=100, max_keepalive_connections=20`):**
    - Eliminates per-request TLS handshakes to Groq and Gemini, keeping gateway handshake overhead at **1–2 ms** under 50 concurrent streams.
 
 ---
@@ -92,7 +105,7 @@ Inside `services/gateway/routes/chat.py` right after the response is handed off 
 2. Atomic RPM & budget checks (`services/gateway/limits.py`)
 3. Blocked-topic policy check & PII redaction (`services/gateway/guardrails.py`)
 4. Optional semantic cache lookup (bypassed for streams, tools, high temp, chaos)
-5. Candidate routing, chaos check, circuit breaker check, retry/failover, and SSE forwarding (or non-stream response + max 1 JSON-schema repair retry)
+5. Candidate routing (`cheapest`: `gemini-3.5-flash-lite` → `openai/gpt-oss-20b`; `fastest`: `openai/gpt-oss-20b` → `gemini-3.5-flash-lite`; `best_quality`: `openai/gpt-oss-120b` → `gemini-3.5-flash-lite`), chaos check, circuit breaker check, retry/failover, and SSE forwarding (or non-stream response + max 1 JSON-schema repair retry)
 6. **Exit boundary:** `enqueue_trace_event(...)` spawns a tracked **fire-and-forget `asyncio.create_task`** calling `XADD tomato:traces MAXLEN ~ 10000` with a strict `1.0 s` timeout (dropping & logging on queue saturation rather than failing user traffic).
 
 **Off the hot path:** Postgres `traces` inserts (`services/worker/main.py`), `semantic_cache` writes, G3 shadow calls, eval runner jobs, and dashboard aggregations.
